@@ -604,7 +604,7 @@ class IsaacEvalEnvRay:
         )
 
     def post_episode_process(self, done_info):
-        if self.done:
+        if self._recorder is None:
             return None
         if self.scene is None:
             return None

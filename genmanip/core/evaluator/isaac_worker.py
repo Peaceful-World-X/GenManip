@@ -14,13 +14,19 @@ from genmanip.core.evaluator.logging_utils import (
 )
 
 
-GPU_MEMORY = torch.cuda.get_device_properties(0).total_memory
-JOB_MEMORY_GB = (
-    20  # Approximate memory per job in GB, adjust this to maximize GPU utilization
-)
-NUM_GPUS_REQUIRED_PER_JOB = 1.0 / max(
-    1, int(GPU_MEMORY / 1024 / 1024 / 1024 / JOB_MEMORY_GB)
-)
+NUM_GPUS_REQUIRED_PER_JOB = 1.0
+
+
+def _first_cuda_visible_device(cuda_visible: str | None) -> int | None:
+    if not cuda_visible:
+        return None
+    first_device = cuda_visible.split(",", 1)[0].strip()
+    if not first_device:
+        return None
+    try:
+        return int(first_device)
+    except ValueError:
+        return None
 
 
 def import_modules():
@@ -100,9 +106,16 @@ class IsaacWorker:
 
         from isaacsim import SimulationApp  # type: ignore
 
-        self.simulation_app = SimulationApp(
-            {"headless": not args.local, "multi_gpu": False}
-        )
+        active_gpu = _first_cuda_visible_device(cuda_visible)
+        launch_config = {
+            "headless": not args.local,
+            "multi_gpu": False,
+            "physics_gpu": 0,
+        }
+        if active_gpu is not None:
+            launch_config["active_gpu"] = active_gpu
+        self.logger.info("SimulationApp launch config: %s", launch_config)
+        self.simulation_app = SimulationApp(launch_config)
 
         self.simulation_app._carb_settings.set(
             "/physics/cooking/ujitsoCollisionCooking", False

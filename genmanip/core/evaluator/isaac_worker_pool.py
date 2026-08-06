@@ -211,7 +211,9 @@ class IsaacWorkerPool:
                             "Use the first discovered env_vars for worker init."
                         )
 
-        return env_vars_reference if env_vars_reference is not None else {}
+        resolved = env_vars_reference.copy() if env_vars_reference is not None else {}
+        resolved.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        return resolved
 
     def start_new_job(self, run_id: str, evaluation_config_path_list: list[str]):
         """
@@ -477,8 +479,10 @@ class IsaacWorkerPool:
         def _should_retry_reset(error: Exception) -> bool:
             if self._worker_cancelled(w_id):
                 return False
-            return isinstance(error, TimeoutError) or self._is_worker_unavailable_error(
-                error
+            return (
+                isinstance(error, TimeoutError)
+                or self._is_worker_unavailable_error(error)
+                or self._is_cuda_oom_error(error)
             )
 
         def _on_retry_reset(error: Exception, attempt_idx: int) -> bool:
@@ -854,6 +858,18 @@ class IsaacWorkerPool:
             )
         )
 
+    def _is_cuda_oom_error(self, error: Exception) -> bool:
+        error_text = f"{type(error).__name__}: {error}"
+        return any(
+            token in error_text
+            for token in (
+                "CUDA out of memory",
+                "torch.OutOfMemoryError",
+                "OutOfMemoryError",
+                "cudaErrorMemoryAllocation",
+            )
+        )
+
     def _start_pending_reset(self, w_id: str, info: dict[str, Any]) -> dict[str, Any]:
         if self.logger is not None:
             self.logger.info(
@@ -1166,6 +1182,11 @@ class IsaacWorkerPool:
         if isinstance(result, dict):
             finalize_payload = result.get("finalize_payload")
             result = result.get("score")
+        elif result is None and "error" not in info:
+            try:
+                result = float(info.get("info"))
+            except (TypeError, ValueError):
+                pass
 
         if self._worker_cancelled(w_id):
             return {
@@ -1203,7 +1224,12 @@ class IsaacWorkerPool:
                     "No task immediately available for worker=%s; waiting for locks/finalize to clear",
                     w_id,
                 )
-            config, task_seed = self._wait_for_next_task(w_id)
+            try:
+                config, task_seed = self._wait_for_next_task(w_id)
+            except TimeoutError:
+                if not self.progress_manager.reconcile_task_state_from_filesystem():
+                    raise
+                config, task_seed = None, None
         if config is None:
             all_done_on_disk = (
                 self.progress_manager.reconcile_task_state_from_filesystem()
@@ -1215,7 +1241,12 @@ class IsaacWorkerPool:
                         "unfinished episodes remain for worker=%s, retrying task allocation",
                         w_id,
                     )
-                config, task_seed = self._wait_for_next_task(w_id)
+                try:
+                    config, task_seed = self._wait_for_next_task(w_id)
+                except TimeoutError:
+                    if not self.progress_manager.reconcile_task_state_from_filesystem():
+                        raise
+                    config, task_seed = None, None
             if config is not None:
                 self._refresh_locks([w_id])
                 obs = self._reset_worker(w_id, task_seed, config)

@@ -1,14 +1,83 @@
 import os
 import sys
 import json
-import ray
 import argparse
+import subprocess
 
 current_dir = os.path.abspath(os.path.dirname(__file__))
 sys.path.append(current_dir)
 
-from genmanip.core.evaluator.eval_server import EvalServer
-from genmanip.core.evaluator.isaac_worker_pool import IsaacWorkerPool
+
+def _query_gpu_indices() -> list[str]:
+    result = subprocess.run(
+        [
+            "nvidia-smi",
+            "--query-gpu=index",
+            "--format=csv,noheader,nounits",
+        ],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _query_gpu_free_mib(gpu_id: str) -> int:
+    result = subprocess.run(
+        [
+            "nvidia-smi",
+            f"--id={gpu_id}",
+            "--query-gpu=memory.free",
+            "--format=csv,noheader,nounits",
+        ],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    first_line = result.stdout.splitlines()[0].strip()
+    return int(first_line)
+
+
+def _filter_cuda_visible_devices(min_free_memory_gib: float) -> None:
+    if min_free_memory_gib <= 0:
+        return
+
+    current_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    gpu_ids = (
+        [gpu_id.strip() for gpu_id in current_visible.split(",") if gpu_id.strip()]
+        if current_visible
+        else _query_gpu_indices()
+    )
+    if not gpu_ids:
+        raise RuntimeError("No GPU is visible before Ray initialization")
+
+    threshold_mib = int(min_free_memory_gib * 1024)
+    usable: list[str] = []
+    skipped: list[str] = []
+    for gpu_id in gpu_ids:
+        free_mib = _query_gpu_free_mib(gpu_id)
+        if free_mib >= threshold_mib:
+            usable.append(gpu_id)
+        else:
+            skipped.append(f"{gpu_id}({free_mib / 1024:.1f}GiB free)")
+
+    if not usable:
+        raise RuntimeError(
+            f"No GPU has at least {min_free_memory_gib:.1f}GiB free memory. "
+            f"Visible GPUs: {', '.join(skipped)}"
+        )
+
+    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(usable)
+    if skipped:
+        print(
+            "[EvalServer] Skipping GPUs with insufficient free memory: "
+            + ", ".join(skipped),
+            flush=True,
+        )
+    print(
+        f"[EvalServer] CUDA_VISIBLE_DEVICES for Isaac/Ray: {os.environ['CUDA_VISIBLE_DEVICES']}",
+        flush=True,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -115,17 +184,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--worker_restart_memory_gib",
         type=float,
-        default=15.0,
-        help="Restart a worker actor during reset when its VmRSS exceeds this threshold in GiB; <=0 disables (default: 15)",
+        default=32.0,
+        help="Restart a worker actor during reset when its VmRSS exceeds this threshold in GiB; <=0 disables (default: 32)",
+    )
+    parser.add_argument(
+        "--min_gpu_free_memory_gib",
+        type=float,
+        default=8.7,
+        help="Only expose GPUs with at least this much free memory to Ray/Isaac; <=0 disables (default: 12)",
     )
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
+    _filter_cuda_visible_devices(args.min_gpu_free_memory_gib)
+
+    from genmanip.core.evaluator.eval_server import EvalServer
+    from genmanip.core.evaluator.isaac_worker_pool import IsaacWorkerPool
+    import ray
+
     print("Starting Ray Eval Server...")
     ray_context = ray.init()
-    print(ray.cluster_resources())
+    resources = ray.cluster_resources()
+    print("Ray cluster resources:", resources)
+    num_gpus = int(resources.get("GPU", 0))
+    print(f"[EvalServer] Detected GPU count from Ray: {num_gpus}")
+    print(f"[EvalServer] CUDA_VISIBLE_DEVICES: {os.environ.get('CUDA_VISIBLE_DEVICES')}")
     server = EvalServer(
         args.host,
         args.port,
@@ -136,10 +221,11 @@ if __name__ == "__main__":
         kill_timeout=args.kill_timeout,
         load_config_timeout=args.load_config_timeout,
     )
-
-    print("Creating Worker Pool...")
+    print(f"[EvalServer] Creating IsaacWorkerPool with world_size={num_gpus}")
     pool = IsaacWorkerPool(
-        args, current_dir, world_size=ray.cluster_resources().get("GPU", 0)
+        args,
+        current_dir,
+        world_size=num_gpus,
     )
     server.register_worker_pool(pool)
     server.run()
