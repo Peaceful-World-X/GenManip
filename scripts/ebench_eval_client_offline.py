@@ -25,19 +25,26 @@ RECONNECT_SLEEP = 2.0  # 重连前等待时间
 GIGA_MODEL_TIMEOUT_MS = 600000  # GigaBrain 推理请求超时时间
 GIGA_PING_TIMEOUT_MS = 15000  # GigaBrain ping 请求超时时间
 BASE_ACTION_MODE = os.environ.get("BASE_ACTION_MODE", "").strip().lower()  # base 动作执行模式
-CHUNK_BOUNDARY_SMOOTHING_STEPS = 5
+WARMUP_STEPS = int(os.environ.get("WARMUP_STEPS", "3"))  # 正式评测前推理预热次数
+SMOOTHING_STEPS = 5  # 固定使用前 5 步进行关节平滑
+SMOOTHING_POLYORDER = 2  # chunk 内关节平滑的固定多项式阶数
+GRIPPER_CLOSE_THRESHOLD = 0.012  # 进入夹持状态的夹爪目标阈值
+GRIPPER_RELEASE_THRESHOLD = 0.03  # 解除夹持状态的夹爪目标阈值
+GRIPPER_CONFIRM_STEPS = 3  # 夹紧或松开意图需要连续确认的步数
+GRIPPER_CLOSED_TARGET = 0.0  # Lift2 最大夹紧目标
+BASE_ACTION_MODES = {"absolute", "delta", "step_delta"}  # base 动作三种模式：绝对、旧相对、新相对
 
 
-ACTION_LAYOUT_SPECS = {
+ACTION_LAYOUT_SPECS = {  # EBench 动作布局定义
     "lift2_14d17d_first_gripper": {
         "action_dim": 17,
-        "smooth_dims": np.r_[0:6, 7:13, 14:17],
-        "base_slice": slice(14, 17),
+        "joint_dims": np.r_[0:6, 7:13],  # 双臂关节维度
+        "gripper_dims": (np.r_[6], np.r_[13]),  # 左右夹爪维度
     },
     "lift2_16d19d_four_gripper": {
         "action_dim": 19,
-        "smooth_dims": np.r_[0:12, 16:19],
-        "base_slice": slice(16, 19),
+        "joint_dims": np.r_[0:12],  # 双臂关节维度
+        "gripper_dims": (np.r_[12:14], np.r_[14:16]),  # 左右夹爪维度
     },
 }
 
@@ -87,6 +94,17 @@ def has_no_assignable_task(obs: dict[str, Any], worker_id: str) -> bool:
     return isinstance(worker_data, dict) and worker_data.get("obs") is None
 
 
+# 判断当前响应是否已经切换到新 episode
+def has_started_new_episode(obs: dict[str, Any], worker_id: str) -> bool:
+    worker_data = obs.get(worker_id)
+    if not isinstance(worker_data, dict):
+        return False
+    if worker_data.get("episode_result") is not None:
+        return True
+    worker_obs = worker_data.get("obs")
+    return isinstance(worker_obs, dict) and bool(worker_obs.get("reset"))
+
+
 # 将模型动作转为 numpy 数组
 def numpy_action_chunk(action_chunk: Any) -> np.ndarray:
     if hasattr(action_chunk, "detach") and hasattr(action_chunk, "cpu"):
@@ -94,6 +112,7 @@ def numpy_action_chunk(action_chunk: Any) -> np.ndarray:
     return np.asarray(action_chunk)
 
 
+# 读取动作布局定义
 def get_action_layout_spec(action_layout: str) -> dict[str, Any]:
     try:
         return ACTION_LAYOUT_SPECS[action_layout]
@@ -101,38 +120,29 @@ def get_action_layout_spec(action_layout: str) -> dict[str, Any]:
         raise ValueError(f"Unsupported EBench action layout: {action_layout!r}") from exc
 
 
-def base_state_to_action_reference(state_base: Any) -> np.ndarray:
-    """Convert simulator base state [x, y, yaw_rad] to model base action units."""
-    reference = np.asarray(state_base, dtype=np.float32).reshape(-1).copy()
-    if reference.shape != (3,):
-        raise ValueError(f"state.base must have shape (3,), got {reference.shape}")
-    if not np.isfinite(reference).all():
-        raise ValueError("state.base contains NaN or Inf")
-    reference[2] = np.rad2deg(reference[2])
-    return reference
+# 归一化 GigaBrain 服务端返回的 base 模式
+def normalize_giga_base_mode(mode: Any) -> str:
+    mode = str(mode).strip().lower()
+    if mode not in BASE_ACTION_MODES:
+        raise ValueError(
+            f"Unsupported GigaBrain base_action_representation={mode!r}; "
+            f"supported={sorted(BASE_ACTION_MODES)}"
+        )
+    return mode
 
 
-class ChunkBoundarySmoother:
-    """Blend the start of each chunk with the last action sent previously."""
+class JointChunkSmoother:
+    """仅平滑机械臂关节，分别支持 chunk 内滤波和 chunk 间过渡。"""
 
-    def __init__(self, enabled: bool, transition_steps: int = CHUNK_BOUNDARY_SMOOTHING_STEPS):
-        if transition_steps <= 0:
-            raise ValueError("transition_steps must be positive")
-        self.enabled = enabled
-        self.transition_steps = transition_steps
+    def __init__(self, smooth_intra_chunk: bool, smooth_inter_chunk: bool):
+        self.smooth_intra_chunk = smooth_intra_chunk
+        self.smooth_inter_chunk = smooth_inter_chunk
         self.previous_action: np.ndarray | None = None
-        self.chunk_index = 0
 
     def reset(self) -> None:
         self.previous_action = None
-        self.chunk_index = 0
 
-    def process(
-        self,
-        action_chunk: Any,
-        horizon: int | None,
-        action_layout: str,
-    ) -> tuple[np.ndarray, np.ndarray | None]:
+    def process(self, action_chunk: Any, horizon: int | None, action_layout: str) -> np.ndarray:
         raw = numpy_action_chunk(action_chunk)
         if raw.ndim != 2:
             raise ValueError(f"Expected action_chunk shape (T, D), got {raw.shape}")
@@ -151,33 +161,105 @@ class ChunkBoundarySmoother:
         if not np.isfinite(actions).all():
             raise ValueError("Model action chunk contains NaN or Inf")
 
-        previous = None if self.previous_action is None else self.previous_action.copy()
-        if previous is not None and previous.shape != actions[0].shape:
-            raise ValueError(
-                "Previous action shape does not match current model output: "
-                f"previous={previous.shape}, current={actions[0].shape}"
-            )
+        joint_dims = spec["joint_dims"]
+        if self.smooth_intra_chunk and len(actions) >= SMOOTHING_STEPS:
+            from scipy.signal import savgol_filter
 
-        if self.enabled and previous is not None:
-            dims = spec["smooth_dims"]
-            raw_boundary_max = float(np.max(np.abs(actions[0, dims] - previous[dims])))
-            transition_steps = min(self.transition_steps, len(actions))
-            offset = previous[dims] - actions[0, dims]
-            weights = np.arange(1, transition_steps + 1, dtype=np.float32) / transition_steps
-            actions[:transition_steps, dims] += (1.0 - weights[:, None]) * offset[None, :]
-            smoothed_boundary_max = float(np.max(np.abs(actions[0, dims] - previous[dims])))
+            raw_joints = actions[:, joint_dims].copy()
+            actions[:, joint_dims] = savgol_filter(
+                actions[:, joint_dims], SMOOTHING_STEPS, SMOOTHING_POLYORDER, axis=0
+            ).astype(actions.dtype)
+            correction = float(np.max(np.abs(actions[:, joint_dims] - raw_joints)))
+            print(f"[SMOOTH] intra_chunk max_correction={correction:.6f}", flush=True)
+
+        if self.smooth_inter_chunk and self.previous_action is not None:
+            if self.previous_action.shape != actions[0].shape:
+                raise ValueError(
+                    "Previous action shape does not match current model output: "
+                    f"previous={self.previous_action.shape}, current={actions[0].shape}"
+                )
+            steps = min(SMOOTHING_STEPS, len(actions))
+            phase = (
+                np.ones(1, dtype=np.float32)
+                if steps == 1
+                else np.linspace(0.0, 1.0, steps, dtype=np.float32)
+            )
+            weights = 10.0 * phase**3 - 15.0 * phase**4 + 6.0 * phase**5
+            previous_joints = self.previous_action[joint_dims]
+            raw_boundary = float(np.max(np.abs(actions[0, joint_dims] - previous_joints)))
+            actions[:steps, joint_dims] = (
+                previous_joints[None, :]
+                + weights[:, None]
+                * (actions[:steps, joint_dims] - previous_joints[None, :])
+            )
+            smooth_boundary = float(np.max(np.abs(actions[0, joint_dims] - previous_joints)))
             print(
-                f"[SMOOTH] chunk={self.chunk_index} steps={transition_steps} "
-                f"boundary_max={raw_boundary_max:.6f}->{smoothed_boundary_max:.6f}",
+                f"[SMOOTH] inter_chunk steps={steps} "
+                f"boundary_max={raw_boundary:.6f}->{smooth_boundary:.6f}",
                 flush=True,
             )
-        elif self.enabled:
-            print("[SMOOTH] chunk=0 initialized without boundary blending", flush=True)
 
-        if self.enabled:
+        if self.smooth_inter_chunk:
             self.previous_action = actions[-1].copy()
-            self.chunk_index += 1
-        return actions, previous
+        return actions
+
+
+class GripperHoldGuard:
+    """锁存夹紧目标并过滤短暂的误松开动作。"""
+
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.latched = [False, False]
+        self.close_counts = [0, 0]
+        self.release_counts = [0, 0]
+
+    def reset(self) -> None:
+        self.latched = [False, False]
+        self.close_counts = [0, 0]
+        self.release_counts = [0, 0]
+
+    def process(self, actions: np.ndarray, action_layout: str) -> np.ndarray:
+        if not self.enabled:
+            return actions
+
+        gripper_dims = get_action_layout_spec(action_layout)["gripper_dims"]
+        for step in range(len(actions)):
+            for arm, dims in enumerate(gripper_dims):
+                targets = actions[step, dims]
+                close_requested = bool(np.max(targets) <= GRIPPER_CLOSE_THRESHOLD)
+                release_requested = bool(np.min(targets) >= GRIPPER_RELEASE_THRESHOLD)
+                if self.latched[arm]:
+                    self.release_counts[arm] = (
+                        self.release_counts[arm] + 1
+                        if release_requested
+                        else 0
+                    )
+                    if self.release_counts[arm] >= GRIPPER_CONFIRM_STEPS:
+                        self.latched[arm] = False
+                        self.close_counts[arm] = 0
+                        self.release_counts[arm] = 0
+                        print(
+                            f"[GRIPPER] {'left' if arm == 0 else 'right'} release confirmed",
+                            flush=True,
+                        )
+                    else:
+                        actions[step, dims] = GRIPPER_CLOSED_TARGET
+                    continue
+
+                self.close_counts[arm] = (
+                    self.close_counts[arm] + 1
+                    if close_requested
+                    else 0
+                )
+                if self.close_counts[arm] >= GRIPPER_CONFIRM_STEPS:
+                    self.latched[arm] = True
+                    self.close_counts[arm] = 0
+                    actions[step, dims] = GRIPPER_CLOSED_TARGET
+                    print(
+                        f"[GRIPPER] {'left' if arm == 0 else 'right'} hold latched",
+                        flush=True,
+                    )
+        return actions
 
 
 # 将 EBench 模型动作转为 GenManip 控制格式
@@ -186,7 +268,6 @@ def convert_ebench_action_chunk(
     horizon: int | None,
     base_action_mode: str,
     action_layout: str = "lift2_16d19d_four_gripper",
-    base_reference: Any | None = None,
 ) -> list[dict[str, Any]]:
     action_chunk = numpy_action_chunk(action_chunk)
     if action_chunk.ndim != 2:
@@ -197,14 +278,7 @@ def convert_ebench_action_chunk(
         raise ValueError(f"Empty action chunk from policy: shape={action_chunk.shape}")
 
     actions: list[dict[str, Any]] = []
-    if base_reference is None:
-        last_base_motion = np.zeros(3, dtype=np.float32)
-    else:
-        last_base_motion = np.asarray(base_reference, dtype=np.float32).reshape(-1)
-        if last_base_motion.shape != (3,):
-            raise ValueError(f"base_reference must have shape (3,), got {last_base_motion.shape}")
-        if not np.isfinite(last_base_motion).all():
-            raise ValueError("base_reference contains NaN or Inf")
+    last_base_motion = np.zeros(3, dtype=np.float32)
 
     for i in range(usable_horizon):
         action = np.asarray(action_chunk[i], dtype=np.float32)
@@ -236,7 +310,10 @@ def convert_ebench_action_chunk(
         else:
             raise ValueError(f"Unsupported EBench action layout: {action_layout!r}")
 
-        if base_action_mode == "delta":
+        if base_action_mode == "step_delta":
+            base_motion = base_action
+            base_is_rel = True
+        elif base_action_mode == "delta":
             base_motion = base_action - last_base_motion
             last_base_motion = base_action.copy()
             base_is_rel = True
@@ -261,9 +338,21 @@ def convert_ebench_action_chunk(
 
 class PolicyClientBase:
     # 保存通用策略客户端配置
-    def __init__(self, horizon: int | None, base_action_mode: str):
+    def __init__(
+        self,
+        horizon: int | None,
+        base_action_mode: str,
+        smooth_intra_chunk: bool,
+        smooth_inter_chunk: bool,
+        gripper_hold_guard: bool,
+    ):
         self.horizon = horizon
         self.base_action_mode = base_action_mode
+        self.smoother = JointChunkSmoother(
+            smooth_intra_chunk=smooth_intra_chunk,
+            smooth_inter_chunk=smooth_inter_chunk,
+        )
+        self.gripper_guard = GripperHoldGuard(enabled=gripper_hold_guard)
 
     # 单个 worker 推理，子类实现
     def infer_worker(self, obs: dict[str, Any], worker_id: str) -> list[dict[str, Any]]:
@@ -271,7 +360,33 @@ class PolicyClientBase:
 
     # 清空跨 chunk 的客户端状态
     def reset_episode(self) -> None:
-        return None
+        self.smoother.reset()
+        self.gripper_guard.reset()
+
+    def process_action_chunk(self, action_chunk: Any, action_layout: str) -> np.ndarray:
+        actions = self.smoother.process(action_chunk, self.horizon, action_layout)
+        return self.gripper_guard.process(actions, action_layout)
+
+    def build_warmup_input(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def run_warmup_inference(self, dummy_obs: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def warmup(self, steps: int) -> None:
+        if steps <= 0:
+            return
+
+        dummy_obs = self.build_warmup_input()
+        backend_name = type(self).__name__.removesuffix("Client")
+        for i in range(steps):
+            start = time.time()
+            self.run_warmup_inference(dummy_obs)
+            print(
+                f"[WARMUP] {backend_name} inference {i + 1}/{steps} "
+                f"finished in {time.time() - start:.3f}s",
+                flush=True,
+            )
 
     # 关闭策略客户端资源
     def close(self) -> None:
@@ -286,8 +401,17 @@ class OpenPIClient(PolicyClientBase):
         model_port: int,
         horizon: int | None,
         base_action_mode: str,
+        smooth_intra_chunk: bool,
+        smooth_inter_chunk: bool,
+        gripper_hold_guard: bool,
     ):
-        super().__init__(horizon=horizon, base_action_mode=base_action_mode)
+        super().__init__(
+            horizon=horizon,
+            base_action_mode=base_action_mode,
+            smooth_intra_chunk=smooth_intra_chunk,
+            smooth_inter_chunk=smooth_inter_chunk,
+            gripper_hold_guard=gripper_hold_guard,
+        )
         from openpi_client import websocket_client_policy
 
         self.client = websocket_client_policy.WebsocketClientPolicy(
@@ -322,7 +446,30 @@ class OpenPIClient(PolicyClientBase):
         result = self.client.infer(policy_obs)
         if "actions" not in result:
             raise KeyError(f"openpi websocket result does not contain 'actions'. keys={list(result.keys())}")
-        return convert_ebench_action_chunk(result["actions"], self.horizon, self.base_action_mode)
+        action_layout = "lift2_16d19d_four_gripper"
+        actions = self.process_action_chunk(result["actions"], action_layout)
+        return convert_ebench_action_chunk(
+            actions,
+            None,
+            self.base_action_mode,
+            action_layout,
+        )
+
+    def build_warmup_input(self) -> dict[str, Any]:
+        dummy_image = np.full((224, 224, 3), 127, dtype=np.uint8)
+        return {
+            "images/head": dummy_image,
+            "images/hand_left": dummy_image,
+            "images/hand_right": dummy_image,
+            "states/joint": np.zeros(12, dtype=np.float32),
+            "states/gripper": np.zeros(4, dtype=np.float32),
+            "states/base": np.zeros(3, dtype=np.float32),
+            "state.base": np.zeros(3, dtype=np.float32),
+            "prompt": "do nothing",
+        }
+
+    def run_warmup_inference(self, dummy_obs: dict[str, Any]) -> None:
+        self.client.infer(dummy_obs)
 
     # 关闭 OpenPI 客户端
     def close(self) -> None:
@@ -428,9 +575,17 @@ class GigaBrainClient(PolicyClientBase):
         model_port: int,
         horizon: int | None,
         base_action_mode: str,
-        smooth_chunk_boundary: bool,
+        smooth_intra_chunk: bool,
+        smooth_inter_chunk: bool,
+        gripper_hold_guard: bool,
     ):
-        super().__init__(horizon=horizon, base_action_mode=base_action_mode)
+        super().__init__(
+            horizon=horizon,
+            base_action_mode=base_action_mode,
+            smooth_intra_chunk=smooth_intra_chunk,
+            smooth_inter_chunk=smooth_inter_chunk,
+            gripper_hold_guard=gripper_hold_guard,
+        )
         self.client = RobotInferenceClient(
             host=model_host,
             port=model_port,
@@ -440,7 +595,7 @@ class GigaBrainClient(PolicyClientBase):
         self.state_dim: int | None = None
         self.action_dim: int | None = None
         self.action_layout = "lift2_16d19d_four_gripper"
-        self.boundary_smoother = ChunkBoundarySmoother(enabled=smooth_chunk_boundary)
+        self.model_base_mode = normalize_giga_base_mode(base_action_mode)
 
     # 将图像转为 GigaBrain 需要的 CHW float tensor
     @staticmethod
@@ -528,42 +683,29 @@ class GigaBrainClient(PolicyClientBase):
         else:
             action_chunk = result
 
-        if not self.boundary_smoother.enabled:
-            return convert_ebench_action_chunk(
-                action_chunk,
-                self.horizon,
-                self.base_action_mode,
-                self.action_layout,
-            )
-
-        smoothed_chunk, previous_action = self.boundary_smoother.process(
-            action_chunk,
-            self.horizon,
-            self.action_layout,
-        )
-        base_reference = None
-        if self.base_action_mode == "delta":
-            spec = get_action_layout_spec(self.action_layout)
-            if previous_action is None:
-                wobs = obs[worker_id].get("obs")
-                if wobs is None:
-                    raise RuntimeError(f"worker {worker_id!r} returned obs=None")
-                base_reference = base_state_to_action_reference(
-                    require_key(wobs, "state.base", worker_id)
-                )
-            else:
-                base_reference = previous_action[spec["base_slice"]]
+        actions = self.process_action_chunk(action_chunk, self.action_layout)
         return convert_ebench_action_chunk(
-            smoothed_chunk,
+            actions,
             None,
-            self.base_action_mode,
+            self.model_base_mode,
             self.action_layout,
-            base_reference=base_reference,
         )
 
-    # episode 切换或重连后不得复用上一条轨迹的动作
-    def reset_episode(self) -> None:
-        self.boundary_smoother.reset()
+    def build_warmup_input(self) -> dict[str, Any]:
+        import torch
+
+        image = torch.full((3, 224, 224), 0.5, dtype=torch.float32)
+        state_dim = self.state_dim or 16
+        return {
+            "observation.images.cam_high": image,
+            "observation.images.cam_left_wrist": image,
+            "observation.images.cam_right_wrist": image,
+            "observation.state": torch.zeros(state_dim, dtype=torch.float32),
+            "task": "do nothing",
+        }
+
+    def run_warmup_inference(self, dummy_obs: dict[str, Any]) -> None:
+        self.client.inference(dummy_obs)
 
     # 检查 GigaBrain 服务连接
     def ping(self) -> Any:
@@ -581,10 +723,26 @@ class GigaBrainClient(PolicyClientBase):
                 self.action_layout = str(raw_layout)
             elif self.state_dim == 14 and self.action_dim == 17:
                 self.action_layout = "lift2_14d17d_first_gripper"
+            raw_base_representation = metadata.get("base_action_representation")
+            if raw_base_representation is not None:
+                self.model_base_mode = normalize_giga_base_mode(raw_base_representation)
+            else:
+                self.model_base_mode = normalize_giga_base_mode(self.base_action_mode)
+            if self.model_base_mode in ("delta", "step_delta") and self.base_action_mode == "absolute":
+                raise ValueError(
+                    "GigaBrain relative base actions require "
+                    "BASE_ACTION_MODE=delta or BASE_ACTION_MODE=step_delta."
+                )
+            if self.base_action_mode == "step_delta" and self.model_base_mode != "step_delta":
+                raise ValueError(
+                    "BASE_ACTION_MODE=step_delta requires "
+                    "GigaBrain base_action_representation=step_delta."
+                )
             print(
                 "[INFO] GigaBrain metadata "
                 f"state_dim={self.state_dim}, action_dim={self.action_dim}, "
-                f"action_layout={self.action_layout}",
+                f"action_layout={self.action_layout}, "
+                f"model_base_mode={self.model_base_mode}",
                 flush=True,
             )
         return ping_result
@@ -617,6 +775,9 @@ def build_policy_client(args: argparse.Namespace, base_action_mode: str) -> Poli
             model_port=args.model_port,
             horizon=args.horizon,
             base_action_mode=base_action_mode,
+            smooth_intra_chunk=args.smooth_intra_chunk,
+            smooth_inter_chunk=args.smooth_inter_chunk,
+            gripper_hold_guard=args.gripper_hold_guard,
         )
     if args.backend == "gigabrain":
         return GigaBrainClient(
@@ -624,7 +785,9 @@ def build_policy_client(args: argparse.Namespace, base_action_mode: str) -> Poli
             model_port=args.model_port,
             horizon=args.horizon,
             base_action_mode=base_action_mode,
-            smooth_chunk_boundary=args.smooth_chunk_boundary,
+            smooth_intra_chunk=args.smooth_intra_chunk,
+            smooth_inter_chunk=args.smooth_inter_chunk,
+            gripper_hold_guard=args.gripper_hold_guard,
         )
     raise ValueError(f"Unsupported backend: {args.backend}")
 
@@ -664,15 +827,24 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--model_host", type=str, default=os.environ.get("MODEL_HOST", "127.0.0.1"))
     parser.add_argument("--model_port", type=int, default=int(os.environ.get("MODEL_PORT", "8000")))
-    parser.add_argument("--horizon", type=parse_horizon, default=parse_horizon(os.environ.get("HORIZON", "10")))
+    parser.add_argument("--horizon", type=parse_horizon, default=parse_horizon(os.environ.get("HORIZON", "20")))
     parser.add_argument(
-        "--smooth-chunk-boundary",
+        "--smooth-intra-chunk",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help=(
-            "Smooth the first five joint/base actions of each new GigaBrain chunk. "
-            "Disabled by default; gripper actions are never smoothed."
-        ),
+        help="Smooth joint targets inside each chunk; gripper and base are unchanged.",
+    )
+    parser.add_argument(
+        "--smooth-inter-chunk",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Smooth joint targets between adjacent chunks; gripper and base are unchanged.",
+    )
+    parser.add_argument(
+        "--gripper-hold-guard",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Latch sustained close commands and reject brief accidental gripper opening.",
     )
     return parser.parse_args()
 
@@ -684,10 +856,8 @@ def main() -> int:
     if not args.model_host:
         raise ValueError("--model_host is empty. Set MODEL_HOST or pass --model_host.")
 
-    if BASE_ACTION_MODE not in ("delta", "absolute"):
-        raise ValueError("BASE_ACTION_MODE must be set to 'delta' or 'absolute'.")
-    if args.smooth_chunk_boundary and args.backend != "gigabrain":
-        raise ValueError("--smooth-chunk-boundary is only supported with --backend gigabrain.")
+    if BASE_ACTION_MODE not in BASE_ACTION_MODES:
+        raise ValueError(f"BASE_ACTION_MODE must be one of {sorted(BASE_ACTION_MODES)}.")
     protocol = "tcp" if args.backend == "gigabrain" else "ws"
 
     print("=" * 80)
@@ -699,7 +869,10 @@ def main() -> int:
     print(f"Model server  : {protocol}://{args.model_host}:{args.model_port}")
     print(f"Horizon       : {args.horizon if args.horizon is not None else 'full'}")
     print(f"Base mode     : {BASE_ACTION_MODE}")
-    print(f"Chunk smooth  : {'on (5-step linear)' if args.smooth_chunk_boundary else 'off'}")
+    print(f"Warmup steps  : {WARMUP_STEPS}")
+    print(f"Intra smooth  : {'on' if args.smooth_intra_chunk else 'off'}")
+    print(f"Inter smooth  : {'on' if args.smooth_inter_chunk else 'off'}")
+    print(f"Gripper guard : {'on' if args.gripper_hold_guard else 'off'}")
     print("=" * 80, flush=True)
 
     eval_client: Any | None = None
@@ -716,6 +889,7 @@ def main() -> int:
         else:
             print("[INFO] Connected to OpenPI model server", flush=True)
 
+        policy_client.warmup(WARMUP_STEPS)
         eval_client = build_eval_client(args)
         print(f"[INFO] Created eval client for worker {args.worker_id}", flush=True)
 
@@ -741,6 +915,9 @@ def main() -> int:
                 elapsed = time.time() - start
                 total_executed_steps += len(action_chunk)
                 reconnect_count = 0
+                if not eval_finished and has_started_new_episode(obs, args.worker_id):
+                    policy_client.reset_episode()
+                    print("[RESET] cleared action post-processing state", flush=True)
                 print(
                     f"[STEP] sent_chunk={len(action_chunk)} "
                     f"total_steps={total_executed_steps} "

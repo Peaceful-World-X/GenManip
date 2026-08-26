@@ -26,21 +26,34 @@ NUM_PORTS=${NUM_PORTS:-1}
 WORKERS_PER_PORT=${WORKERS_PER_PORT:-1}
 HORIZON=${HORIZON:-None}
 BASE_ACTION_MODE=${BASE_ACTION_MODE:-delta}  # 当前 base 动作执行模式
-SMOOTH_CHUNK_BOUNDARY=${SMOOTH_CHUNK_BOUNDARY:-0}
+SMOOTH_INTRA_CHUNK=${SMOOTH_INTRA_CHUNK:-false}  # 是否开启 chunk 内关节平滑
+SMOOTH_INTER_CHUNK=${SMOOTH_INTER_CHUNK:-false}  # 是否开启 chunk 间关节平滑
+GRIPPER_HOLD_GUARD=${GRIPPER_HOLD_GUARD:-false}  # 是否开启夹爪夹持保护
 export BASE_ACTION_MODE
 
-if [[ "${SMOOTH_CHUNK_BOUNDARY}" != "0" && "${SMOOTH_CHUNK_BOUNDARY}" != "1" ]]; then
-  echo "SMOOTH_CHUNK_BOUNDARY must be 0 or 1"
+if [[ "${SMOOTH_INTRA_CHUNK}" != "true" && "${SMOOTH_INTRA_CHUNK}" != "false" ]]; then
+  echo "SMOOTH_INTRA_CHUNK must be true or false"
   exit 1
 fi
-if [[ "${SMOOTH_CHUNK_BOUNDARY}" == "1" && "${POLICY_BACKEND}" != "gigabrain" ]]; then
-  echo "SMOOTH_CHUNK_BOUNDARY=1 is only supported with POLICY_BACKEND=gigabrain"
+if [[ "${SMOOTH_INTER_CHUNK}" != "true" && "${SMOOTH_INTER_CHUNK}" != "false" ]]; then
+  echo "SMOOTH_INTER_CHUNK must be true or false"
+  exit 1
+fi
+if [[ "${GRIPPER_HOLD_GUARD}" != "true" && "${GRIPPER_HOLD_GUARD}" != "false" ]]; then
+  echo "GRIPPER_HOLD_GUARD must be true or false"
   exit 1
 fi
 
 smooth_args=()
-if [[ "${SMOOTH_CHUNK_BOUNDARY}" == "1" ]]; then
-  smooth_args+=(--smooth-chunk-boundary)
+if [[ "${SMOOTH_INTRA_CHUNK}" == "true" ]]; then
+  smooth_args+=(--smooth-intra-chunk)
+fi
+if [[ "${SMOOTH_INTER_CHUNK}" == "true" ]]; then
+  smooth_args+=(--smooth-inter-chunk)
+fi
+gripper_args=(--no-gripper-hold-guard)
+if [[ "${GRIPPER_HOLD_GUARD}" == "true" ]]; then
+  gripper_args=(--gripper-hold-guard)
 fi
 
 if [ -z "${RUN_ID:-}" ]; then
@@ -77,6 +90,7 @@ for ((i = 0; i < NUM_PORTS; i++)); do
       --model_port "${port}" \
       --horizon "${HORIZON}" \
       "${smooth_args[@]}" \
+      "${gripper_args[@]}" \
       > "${log_file}" 2>&1 &
 
     pids+=("$!")

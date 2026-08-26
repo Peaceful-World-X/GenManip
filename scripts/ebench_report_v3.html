@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>EBench v0.2 Generalist — Pi0 · Pi0.5 · XVLA Deep Dive</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  :root{
+    --bg:#FAFAF7; --panel:#FFFFFF; --ink:#0E0E10; --muted:#6B7280;
+    --line:#E5E7EB; --line2:#F1F2F4;
+    --pi0:#9381FF; --pi05:#FF8FA3; --xvla:#FFD670; --inva:#75CFB8;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:'Inter',ui-sans-serif,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1320px;margin:0 auto;padding:48px 32px 100px}
+  header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:36px}
+  h1{font-family:'Fraunces',Georgia,serif;font-weight:600;font-size:42px;line-height:1.08;letter-spacing:-.012em;margin:0 0 10px}
+  h1 .accent{color:var(--xvla)}
+  .lede{color:var(--muted);font-size:15px;max-width:880px;line-height:1.6;margin:0}
+  .meta{display:flex;gap:22px;color:var(--muted);font-size:13px;margin-top:14px;flex-wrap:wrap}
+  .meta b{color:var(--ink);font-weight:600}
+  section{margin-top:48px}
+  .section-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:32px}
+  section:first-of-type .section-head{border-top:none;padding-top:0}
+  h2{font-family:'Fraunces',Georgia,serif;font-weight:600;font-size:26px;letter-spacing:-.005em;margin:0}
+  h3{font-family:'Inter';font-weight:600;font-size:14px;margin:0 0 8px;color:#374151}
+  .sub{color:var(--muted);font-size:13px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 18px 8px;box-shadow:0 1px 2px rgba(0,0,0,.02)}
+  .panel.tall{padding-bottom:18px}
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+  @media(max-width:980px){.grid-2,.grid-3,.grid-4{grid-template-columns:1fr}}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin:6px 0 18px}
+  .pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:#374151;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:#fff}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block}
+  .footnote{color:var(--muted);font-size:12.5px;margin-top:8px;line-height:1.55;max-width:1100px}
+  .takeaway{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+  @media(max-width:880px){.takeaway{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .card .k{font-family:'Fraunces',Georgia,serif;font-size:32px;line-height:1.1;letter-spacing:-.01em}
+  .card .l{font-size:11px;color:var(--muted);margin-top:8px;text-transform:uppercase;letter-spacing:.08em;font-weight:600}
+  .card .b{margin-top:10px;font-size:13px;color:#374151;line-height:1.55}
+  .tag{display:inline-block;font-size:11px;padding:3px 8px;border-radius:6px;background:#F3F4F6;color:#374151;margin-right:6px;font-weight:500}
+  .tag.x{background:#FFEDD5;color:#9A3412}
+  .tag.b5{background:#E0F2FE;color:#075985}
+  .tag.b0{background:#F3F4F6;color:#374151}
+  table.compact{width:100%;font-family:'JetBrains Mono',monospace;font-size:12px;border-collapse:collapse;margin-top:6px}
+  table.compact th{font-weight:600;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;text-align:left;border-bottom:1px solid var(--line)}
+  table.compact td{padding:6px 8px;border-bottom:1px solid var(--line2)}
+  table.compact td.r{text-align:right}
+  table.compact tr:hover{background:#FAFAF7}
+  .heat{font-family:'JetBrains Mono',monospace;font-size:11.5px}
+  .ax-note{color:#9CA3AF;font-style:italic;font-size:11px;margin-top:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>EBench v0.2 — Pi0 · <span class="accent">Pi0.5</span> · XVLA · InternVLA-A1 deep dive
+    <span style="font-family:'JetBrains Mono',monospace;font-size:14px;color:#9CA3AF;font-weight:500;letter-spacing:.05em;margin-left:10px;">report v3 · 2026-04-28 (afternoon)</span>
+  </h1>
+  <p class="lede">A full re-analysis of the public leaderboard at <span style="font-family:'JetBrains Mono',monospace;font-size:13px">123.57.187.96:55055</span> — Pi0-200k, XVLA-200k, <b>InternVLA-A1-200k</b> (stepwise), and <b>Pi0.5-200k</b> (3 fresh seeds submitted today now occupy <b>ranks 1, 2, 4</b> — Pi0.5 is the new top model). 26 tasks × 3 splits, across the cluster taxonomies (Operating Mode · Range · Precision · Atomic-Skill · Scene). Bars show the mean across seeds; error bars are ±1 SD.</p>
+  <div class="meta">
+    <span><b>Source:</b> /leaderboard/ebench-v2-generalist (+ /task_analysis · /cluster_analysis · /generalize)</span>
+    <span><b>Submissions:</b> 13 (3 Pi0 + 3 Pi0.5 + 4 XVLA + 3 InternVLA-A1) · 200K only</span>
+    <span><b>Tasks:</b> 26 × 3 splits = 78</span>
+    <span><b>Snapshot:</b> live re-fetch · 2026-04-28 (afternoon)</span>
+  </div>
+</header>
+
+<div class="legend">
+  <span class="pill"><span class="dot" style="background:var(--pi0)"></span>Pi0-200k <span class="ax-note">n=3 step-eval seeds</span></span>
+  <span class="pill"><span class="dot" style="background:var(--pi05)"></span>Pi0.5-200k <span class="ax-note">n=3 step-eval seeds · ranks 1, 2, 4</span></span>
+  <span class="pill"><span class="dot" style="background:var(--xvla)"></span>XVLA-200k <span class="ax-note">n=4 step-eval seeds</span></span>
+  <span class="pill"><span class="dot" style="background:var(--inva)"></span>InternVLA-A1-200k <span class="ax-note">n=3 stepwise seeds · ranks 3, 5, 6</span></span>
+</div>
+
+<!-- =================================================================== -->
+<!-- 1. HEADLINE NUMBERS                                                   -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>1. Top-line numbers</h2>
+    <span class="sub">Test overall · Operating Mode · Horizon · Precision — across SR and Score</span>
+  </div>
+  <h3 style="margin-top:6px;margin-bottom:8px;color:#374151">Bar view</h3>
+  <div class="panel" style="padding-bottom:18px"><div id="topline_sr_bar"></div></div>
+  <div class="panel" style="padding-bottom:18px;margin-top:18px"><div id="topline_score_bar"></div></div>
+
+  <h3 style="margin-top:28px;margin-bottom:8px;color:#374151">Radar view</h3>
+  <div class="grid-2">
+    <div class="panel" style="padding-bottom:18px"><div id="topline_sr_radar"></div></div>
+    <div class="panel" style="padding-bottom:18px"><div id="topline_score_radar"></div></div>
+  </div>
+  <p class="footnote"><b>Pi0.5-200k is the new top model.</b> Three fresh stepwise seeds submitted today take ranks 1, 2, 4 on the public leaderboard. Pi0.5-200k now leads <b>Test SR (29.5 ± 0.3)</b> — about 2 points above InternVLA-A1 (27.6), 5 points above XVLA (24.7) and Pi0 (24.4). On <b>Test Score</b> the gap is even larger: <b>45.6 ± 0.2</b> vs 40.2 / 38.4 / 37.5 (+5 over the next-best). Pi0.5 also tops <b>Mobile Score</b> (49.7) and is essentially tied with InternVLA-A1 on Mobile SR (34.6 vs 34.8). <b>Dexterous</b>: Pi0 still leads (18.1); InternVLA-A1 collapses (5.8). <b>Precision High</b>: Pi0 wins (15.3). Pi0.5's spread across seeds is unusually tight (Test-SR std 0.32 / Test-Score std 0.22).</p>
+</section>
+
+<!-- =================================================================== -->
+<!-- 2. TRAIN-TEST GENERALIZATION                                          -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>2. Train → Test generalization</h2>
+    <span class="sub">Validation-Train (x) vs Test (y) · seeds + means · y=x reference</span>
+  </div>
+  <div class="grid-2">
+    <div class="panel tall"><div id="scatter_sr"></div></div>
+    <div class="panel tall"><div id="scatter_score"></div></div>
+  </div>
+  <div class="grid-4" style="margin-top:14px">
+    <div class="card">
+      <div class="k">32 → 29.5</div>
+      <div class="l">Pi0.5-200k · the new champion</div>
+      <div class="b"><b>Highest TM SR (29.5) and TM Score (45.6)</b> of the field. VT 32.1 → TM 29.5, retention <b>0.92</b>. Three brand-new seeds, all in the top 5 of the leaderboard, with extremely tight spread (TM-SR std = 0.32).</div>
+    </div>
+    <div class="card">
+      <div class="k">33 → 28</div>
+      <div class="l">InternVLA-A1-200k · highest VT</div>
+      <div class="b">VT 33.1 → TM 27.6 (5.5-point drop, retention 0.83). Still the highest VT of the four; the high VT just doesn't translate as well to TM as Pi0.5's does.</div>
+    </div>
+    <div class="card">
+      <div class="k">0.88</div>
+      <div class="l">XVLA-200k · VT 28.3 → TM 24.7</div>
+      <div class="b">3.6-point drop. Same 4 step-eval seeds as v1 / v2 — XVLA hasn't been resubmitted. Now <em>third</em> by retention behind Pi0.5 and itself stable.</div>
+    </div>
+    <div class="card">
+      <div class="k">0.80</div>
+      <div class="l">Pi0-200k · leakiest transfer</div>
+      <div class="b">VT 30.5 → TM 24.4 (6.1-point drop). Highest leakage of the four despite a very high VT. Pi0 still wins Dexterous by a wide margin (18.1).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =================================================================== -->
+<!-- 3. CLUSTER BREAKDOWNS                                                 -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>3. Cluster breakdowns on Test</h2>
+    <span class="sub">Operating Mode · Range · Precision · Atomic-Skill · Scene</span>
+  </div>
+  <div class="grid-3">
+    <div class="panel"><div id="cluster_mobility"></div></div>
+    <div class="panel"><div id="cluster_range"></div></div>
+    <div class="panel"><div id="cluster_precision"></div></div>
+  </div>
+  <div class="panel" style="margin-top:18px"><div id="cluster_atomic"></div></div>
+  <div class="panel" style="margin-top:18px"><div id="cluster_scene"></div></div>
+  <p class="footnote">
+    <b>Operating Mode:</b> Pi0.5 (34.6) and InternVLA-A1 (34.8) are tied on Mobile; both far ahead of Pi0 and XVLA. Pi0 still owns Fixed (18.1 vs ≤15.4); InternVLA-A1 craters there (5.8 — worst of the four).
+    <b>Range:</b> InternVLA-A1 leads Long-horizon (29.1) but Pi0.5 (25.1) and Pi0 (25.8) are close behind; XVLA still drops sharply (13.5).
+    <b>Precision:</b> Pi0 is best on High (15.3); Pi0.5 leads Medium and InternVLA-A1 follows; on Low all four cluster around 35.
+    <b>Atomic-Skill:</b> Pi0 still dominates Push (85), Press (50), Pull (47); InternVLA-A1 dominates Move and Sweep but scores 0 on Press and Flip; Pi0.5 is now the most balanced atomic-skill profile.
+    <b>Scene:</b> Pi0.5 leads Bedroom and Bathroom; InternVLA-A1 leads Kitchen and Living Room; XVLA still owns Supermarket; Pi0 leads Industrial-style fixed-base scenes.
+  </p>
+</section>
+
+<!-- =================================================================== -->
+<!-- 4. PER-TASK COMPLEMENTARITY                                           -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>4. Per-task complementarity</h2>
+    <span class="sub">Where Pi-family and XVLA disagree most on Test SR</span>
+  </div>
+  <div class="panel" style="padding-bottom:18px"><div id="task_diverge"></div></div>
+  <p class="footnote">The bar is <b>(Pi0 + Pi0.5)/2 minus XVLA</b>. Tasks above zero are <b>Pi-family wins</b>, below zero are <b>XVLA wins</b>. The largest signal-bearing splits: <code>detergent</code> (Pi +71), <code>perfume_to_cosmetics_rack</code> (Pi +35), <code>remote_to_holder</code> (Pi +19) vs <code>apple_to_fruit_bowl</code> (XVLA +51), <code>soap_to_dish</code> (XVLA +44), <code>utensils_to_holder</code> (XVLA +38), <code>apple_from_shelf</code> (XVLA +30). The two model families are <em>complementary</em>, not redundant.</p>
+
+  <div class="grid-2" style="margin-top:18px">
+    <div class="panel"><h3>Top 8 tasks per model (Test SR)</h3><div id="tbl_top"></div></div>
+    <div class="panel"><h3>Hardest tasks (universally) — SR ≤ 5%</h3><div id="tbl_hard"></div></div>
+  </div>
+</section>
+
+<!-- =================================================================== -->
+<!-- 5. GENERALIZATION DIMENSIONS                                          -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>5. Generalization dimensions</h2>
+    <span class="sub">Background · Instruction · Object · Mix on Test</span>
+  </div>
+  <div class="grid-2">
+    <div class="panel"><div id="gen_sr"></div></div>
+    <div class="panel"><div id="gen_score"></div></div>
+  </div>
+  <p class="footnote">Background and Instruction generalize most easily (SR ~30 across all models). Object swaps and Mixed perturbations cut performance roughly in half (SR ~18–22). <b>InternVLA-A1 leads every dimension</b> (Background 30.8 · Instruction 36.4 · Object 27.1 · Mix 23.8) — its Instruction lead (+6 over the rest) is the cleanest signal in this section. Pi0 and XVLA tie on Instruction (~30.5); Pi0.5 lags (26.5). On Object, Pi0.5 (22.5) edges XVLA (21.1) and Pi0 (19.6). Methodology: per-submission values pulled from the bottom list of /generalize (every submission appears as a tooltip there); the radar caps at top-8 datasets and would otherwise miss half the seeds, occasionally collapsing the std to 0.</p>
+</section>
+
+<!-- =================================================================== -->
+<!-- 6. PER-TASK HEATMAP                                                   -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>6. Per-task SR heatmap</h2>
+    <span class="sub">26 tasks × 3 models × 3 splits — mean SR (%)</span>
+  </div>
+  <div class="panel"><div id="heatmap"></div></div>
+  <p class="footnote">Rows are tasks (sorted by overall mean SR across the 3 models on Test). The darker the cell, the higher the success rate. The "stripes" of the heatmap make the task-level complementarity from §4 immediately legible: detergent/install_gear/perfume sit dark for Pi-family but pale for XVLA; soap_to_dish/apple_from_shelf/dishwasher invert.</p>
+</section>
+
+<!-- =================================================================== -->
+<!-- 8. KEY TAKEAWAYS                                                      -->
+<!-- =================================================================== -->
+<section>
+  <div class="section-head">
+    <h2>7. Key takeaways</h2>
+  </div>
+  <div class="takeaway">
+    <div class="card"><div class="k">+1.9 pts</div><div class="l">Pi0.5-200k's Test SR lead</div>
+      <div class="b">Pi0.5-200k <b>29.5</b> · InternVLA-A1 27.6 · XVLA 24.7 · Pi0 24.4. Pi0.5 takes the crown back. Score lead is even larger: <b>+5.4 pts</b> (45.6 vs 40.2 InternVLA / 38.4 Pi0 / 37.5 XVLA).</div></div>
+    <div class="card"><div class="k">0.92</div><div class="l">Pi0.5's retention crown</div>
+      <div class="b">Pi0.5 0.92 · XVLA 0.88 · InternVLA-A1 0.83 · Pi0 0.80. Pi0.5-200k pairs the highest TM SR with the smallest train→test drop — the most generalizing model in the field.</div></div>
+    <div class="card"><div class="k">+30 pts</div><div class="l">Mobile-vs-Dexterous split (InternVLA-A1)</div>
+      <div class="b">34.8 Mobile · 5.8 Dexterous. Largest split of the field. XVLA ~20pt, Pi0.5 ~19pt, Pi0 ~11pt (most balanced). InternVLA-A1 still owns Mobile but cracks on Dexterous.</div></div>
+    <div class="card"><div class="k">+89 SR</div><div class="l">Pi0.5 lead on detergent</div>
+      <div class="b">Pi0.5 93 · Pi0 88 · InternVLA-A1 45 · XVLA 4. Pi0.5-200k now tops the most distinctive task. detergent is still XVLA's worst.</div></div>
+    <div class="card"><div class="k">82.3 SR</div><div class="l">InternVLA-A1's make_sandwich</div>
+      <div class="b">InternVLA-A1 82 · Pi0.5 31 · Pi0 20 · XVLA 12. The largest single-task lead in the field — InternVLA-A1 quadruples the next-best on make_sandwich, a multi-step long-horizon task.</div></div>
+    <div class="card"><div class="k">5 tasks</div><div class="l">Universally hard (≤ 5% SR)</div>
+      <div class="b">shop · bottle · peg_in_hole · collect_coffee_beans · flip_cup_collect_cookies — every model still scores ≤ 5%. Stable across the past four snapshots.</div></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+const C = {pi0:'#9381FF', pi05:'#FF8FA3', xvla:'#FFD670', inva:'#75CFB8'};
+const ORDER  = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+const SHORT  = ['Pi0',     'Pi0.5',     'XVLA',     'InternVLA-A1'];
+const COLORS = [C.pi0, C.pi05, C.xvla, C.inva];
+// Inline payload
+const P = {"models":["Pi0-200k","Pi0.5-200k","XVLA-200k","InternVLA-A1-200k"],"agg_top":{"Pi0.5-200k":{"overall_sr":{"mean":29.37,"std":1.82,"n":3,"values":[27.38,30.94,29.78]},"overall_score":{"mean":45.52,"std":1.78,"n":3,"values":[43.47,46.65,46.44]},"vt_sr":{"mean":32.05,"std":5.12,"n":3,"values":[26.15,34.62,35.38]},"vt_score":{"mean":48.07,"std":5.63,"n":3,"values":[41.58,51.03,51.6]},"vu_sr":{"mean":26.52,"std":2.03,"n":3,"values":[26.12,28.72,24.71]},"vu_score":{"mean":42.89,"std":0.67,"n":3,"values":[43.0,43.49,42.17]},"tm_sr":{"mean":29.53,"std":0.32,"n":3,"values":[29.87,29.49,29.23]},"tm_score":{"mean":45.61,"std":0.22,"n":3,"values":[45.85,45.43,45.55]},"mobile_manip_sr":{"mean":34.6,"std":1.48,"n":3,"values":[34.66,36.05,33.1]},"mobile_manip_score":{"mean":49.69,"std":1.31,"n":3,"values":[49.3,51.15,48.63]},"table_top_manip_sr":{"mean":15.36,"std":3.58,"n":3,"values":[12.44,14.29,19.35]},"table_top_manip_score":{"mean":32.7,"std":3.87,"n":3,"values":[30.53,30.39,37.17]}},"InternVLA-A1-200k":{"overall_sr":{"mean":27.14,"std":1.04,"n":3,"values":[27.88,27.59,25.96]},"overall_score":{"mean":39.43,"std":0.9,"n":3,"values":[40.25,39.57,38.47]},"vt_sr":{"mean":33.08,"std":2.03,"n":3,"values":[32.31,35.38,31.54]},"vt_score":{"mean":44.22,"std":1.84,"n":3,"values":[44.87,45.65,42.14]},"vu_sr":{"mean":20.77,"std":1.1,"n":3,"values":[21.92,20.64,19.74]},"vu_score":{"mean":33.84,"std":0.8,"n":3,"values":[33.59,34.74,33.19]},"tm_sr":{"mean":27.59,"std":1.59,"n":3,"values":[29.42,26.75,26.6]},"tm_score":{"mean":40.23,"std":1.99,"n":3,"values":[42.3,38.32,40.08]},"mobile_manip_sr":{"mean":34.82,"std":1.37,"n":3,"values":[36.4,34.03,34.03]},"mobile_manip_score":{"mean":49.56,"std":1.55,"n":3,"values":[51.3,48.32,49.06]},"table_top_manip_sr":{"mean":5.84,"std":1.48,"n":3,"values":[6.45,6.91,4.15]},"table_top_manip_score":{"mean":11.69,"std":0.8,"n":3,"values":[12.4,11.86,10.82]}},"XVLA-200k":{"overall_sr":{"mean":25.22,"std":2.35,"n":4,"values":[28.53,25.19,23.89,23.27]},"overall_score":{"mean":38.52,"std":1.66,"n":4,"values":[40.73,38.56,36.77,38.0]},"vt_sr":{"mean":28.27,"std":2.54,"n":4,"values":[30.77,30.0,26.92,25.38]},"vt_score":{"mean":42.11,"std":1.29,"n":4,"values":[42.48,43.77,40.96,41.22]},"vu_sr":{"mean":22.66,"std":4.31,"n":4,"values":[29.1,20.0,20.64,20.9]},"vu_score":{"mean":35.92,"std":3.71,"n":4,"values":[41.18,34.04,32.75,35.73]},"tm_sr":{"mean":24.73,"std":1.08,"n":4,"values":[25.71,25.58,24.1,23.53]},"tm_score":{"mean":37.51,"std":0.86,"n":4,"values":[38.53,37.86,36.59,37.05]},"mobile_manip_sr":{"mean":30.73,"std":1.45,"n":4,"values":[32.64,31.08,29.69,29.51]},"mobile_manip_score":{"mean":43.1,"std":1.44,"n":4,"values":[44.94,43.27,41.48,42.71]},"table_top_manip_sr":{"mean":10.48,"std":2.59,"n":4,"values":[13.82,11.06,9.22,7.83]},"table_top_manip_score":{"mean":23.93,"std":1.19,"n":4,"values":[25.47,24.25,23.07,22.91]}},"Pi0-200k":{"overall_sr":{"mean":26.8,"std":0.83,"n":3,"values":[27.61,25.96,26.82]},"overall_score":{"mean":40.18,"std":1.1,"n":3,"values":[41.24,39.05,40.25]},"vt_sr":{"mean":30.51,"std":1.78,"n":3,"values":[31.54,31.54,28.46]},"vt_score":{"mean":42.92,"std":1.51,"n":3,"values":[44.47,42.83,41.45]},"vu_sr":{"mean":25.43,"std":2.84,"n":3,"values":[25.77,22.44,28.08]},"vu_score":{"mean":39.26,"std":2.28,"n":3,"values":[40.33,36.64,40.8]},"tm_sr":{"mean":24.44,"std":0.92,"n":3,"values":[25.51,23.91,23.91]},"tm_score":{"mean":38.37,"std":0.64,"n":3,"values":[38.93,37.68,38.51]},"mobile_manip_sr":{"mean":28.63,"std":0.77,"n":3,"values":[29.51,28.25,28.12]},"mobile_manip_score":{"mean":41.86,"std":0.61,"n":3,"values":[42.53,41.71,41.33]},"table_top_manip_sr":{"mean":18.12,"std":0.96,"n":3,"values":[18.89,17.05,18.43]},"table_top_manip_score":{"mean":30.97,"std":2.45,"n":3,"values":[32.23,28.15,32.53]}}},"agg_task":{"Pi0.5-200k":{"val_train":{"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":4.67,"score_std":4.04,"n":3},"dish":{"sr_mean":0.0,"sr_std":0.0,"score_mean":72.0,"score_std":4.0,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":6.67,"score_std":1.53,"n":3},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":30.67,"score_std":8.33,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.67,"score_std":1.15,"n":3},"detergent":{"sr_mean":93.33,"sr_std":11.55,"score_mean":97.67,"score_std":4.04,"n":3},"microwave":{"sr_mean":40.0,"sr_std":20.0,"score_mean":75.67,"score_std":8.08,"n":3},"dishwasher":{"sr_mean":46.67,"sr_std":11.55,"score_mean":79.0,"score_std":7.21,"n":3},"soap_to_dish":{"sr_mean":53.33,"sr_std":30.55,"score_mean":53.33,"score_std":30.55,"n":3},"bowl_to_plate":{"sr_mean":46.67,"sr_std":23.09,"score_mean":46.67,"score_std":23.09,"n":3},"make_sandwich":{"sr_mean":20.0,"sr_std":0.0,"score_mean":68.33,"score_std":2.89,"n":3},"apple_from_shelf":{"sr_mean":80.0,"sr_std":20.0,"score_mean":80.0,"score_std":20.0,"n":3},"bookmark_on_book":{"sr_mean":60.0,"sr_std":0.0,"score_mean":60.0,"score_std":0.0,"n":3},"remote_to_holder":{"sr_mean":46.67,"sr_std":11.55,"score_mean":46.67,"score_std":11.55,"n":3},"salt_to_spice_rack":{"sr_mean":80.0,"sr_std":0.0,"score_mean":80.0,"score_std":0.0,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":16.67,"score_std":5.77,"n":3},"apple_to_fruit_bowl":{"sr_mean":46.67,"sr_std":30.55,"score_mean":46.67,"score_std":30.55,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":86.67,"sr_std":11.55,"score_mean":90.0,"score_std":10.0,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":26.67,"sr_std":11.55,"score_mean":53.33,"score_std":5.77,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":10.0,"score_std":10.0,"n":3},"tighten_nut":{"sr_mean":0.0,"sr_std":0.0,"score_mean":50.0,"score_std":0.0,"n":3},"install_gear":{"sr_mean":40.0,"sr_std":20.0,"score_mean":50.0,"score_std":17.32,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":27.67,"score_std":3.21,"n":3},"put_glass_in_glassbox":{"sr_mean":40.0,"sr_std":20.0,"score_mean":51.33,"score_std":14.01,"n":3},"flip_cup_collect_cookies":{"sr_mean":6.67,"sr_std":11.55,"score_mean":24.0,"score_std":21.17,"n":3},"frame_against_pen_holder":{"sr_mean":20.0,"sr_std":20.0,"score_mean":29.0,"score_std":23.07,"n":3}},"val_unseen":{"microwave":{"sr_mean":6.67,"sr_std":11.55,"score_mean":60.0,"score_std":8.89,"n":3},"make_sandwich":{"sr_mean":26.67,"sr_std":11.55,"score_mean":71.67,"score_std":2.89,"n":3},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":11.33,"score_std":9.81,"n":3},"dish":{"sr_mean":5.67,"sr_std":9.81,"score_mean":74.33,"score_std":5.13,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":15.33,"score_std":9.07,"n":3},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":20.0,"score_std":7.0,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.67,"score_std":2.08,"n":3},"detergent":{"sr_mean":100.0,"sr_std":0.0,"score_mean":100.0,"score_std":0.0,"n":3},"dishwasher":{"sr_mean":22.33,"sr_std":9.24,"score_mean":73.0,"score_std":11.14,"n":3},"soap_to_dish":{"sr_mean":11.33,"sr_std":9.81,"score_mean":11.33,"score_std":9.81,"n":3},"bowl_to_plate":{"sr_mean":61.0,"sr_std":38.11,"score_mean":61.0,"score_std":38.11,"n":3},"apple_from_shelf":{"sr_mean":39.0,"sr_std":19.05,"score_mean":39.0,"score_std":19.05,"n":3},"bookmark_on_book":{"sr_mean":39.0,"sr_std":19.05,"score_mean":39.0,"score_std":19.05,"n":3},"remote_to_holder":{"sr_mean":38.67,"sr_std":9.81,"score_mean":38.67,"score_std":9.81,"n":3},"salt_to_spice_rack":{"sr_mean":83.0,"sr_std":0.0,"score_mean":83.0,"score_std":0.0,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":22.33,"score_std":4.62,"n":3},"apple_to_fruit_bowl":{"sr_mean":55.67,"sr_std":9.81,"score_mean":55.67,"score_std":9.81,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":44.33,"sr_std":9.81,"score_mean":50.0,"score_std":0.0,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":28.0,"sr_std":19.05,"score_mean":52.67,"score_std":9.24,"n":3},"tighten_nut":{"sr_mean":13.33,"sr_std":11.55,"score_mean":53.33,"score_std":5.77,"n":3},"frame_against_pen_holder":{"sr_mean":40.0,"sr_std":0.0,"score_mean":49.0,"score_std":10.15,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"install_gear":{"sr_mean":16.67,"sr_std":16.5,"score_mean":19.33,"score_std":17.21,"n":3},"put_glass_in_glassbox":{"sr_mean":44.33,"sr_std":9.81,"score_mean":59.33,"score_std":8.62,"n":3},"flip_cup_collect_cookies":{"sr_mean":5.67,"sr_std":9.81,"score_mean":22.33,"score_std":13.8,"n":3},"collect_coffee_beans":{"sr_mean":8.0,"sr_std":6.93,"score_mean":31.67,"score_std":14.01,"n":3}},"test_mini":{"microwave":{"sr_mean":27.0,"sr_std":20.0,"score_mean":69.67,"score_std":9.71,"n":3},"make_sandwich":{"sr_mean":31.0,"sr_std":10.15,"score_mean":74.0,"score_std":5.29,"n":3},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.67,"score_std":4.62,"n":3},"dish":{"sr_mean":5.0,"sr_std":5.0,"score_mean":74.67,"score_std":5.86,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":15.67,"score_std":1.53,"n":3},"fruit":{"sr_mean":6.67,"sr_std":7.64,"score_mean":36.33,"score_std":0.58,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.67,"score_std":0.58,"n":3},"detergent":{"sr_mean":93.33,"sr_std":2.89,"score_mean":97.67,"score_std":0.58,"n":3},"dishwasher":{"sr_mean":40.0,"sr_std":0.0,"score_mean":74.33,"score_std":4.62,"n":3},"soap_to_dish":{"sr_mean":26.67,"sr_std":5.77,"score_mean":26.67,"score_std":5.77,"n":3},"bowl_to_plate":{"sr_mean":70.0,"sr_std":15.0,"score_mean":70.0,"score_std":15.0,"n":3},"apple_from_shelf":{"sr_mean":51.67,"sr_std":5.77,"score_mean":51.67,"score_std":5.77,"n":3},"bookmark_on_book":{"sr_mean":43.33,"sr_std":5.77,"score_mean":43.33,"score_std":5.77,"n":3},"remote_to_holder":{"sr_mean":71.67,"sr_std":5.77,"score_mean":71.67,"score_std":5.77,"n":3},"salt_to_spice_rack":{"sr_mean":85.0,"sr_std":5.0,"score_mean":85.0,"score_std":5.0,"n":3},"utensils_to_holder":{"sr_mean":5.0,"sr_std":5.0,"score_mean":28.33,"score_std":6.51,"n":3},"apple_to_fruit_bowl":{"sr_mean":18.33,"sr_std":2.89,"score_mean":18.33,"score_std":2.89,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":71.67,"sr_std":5.77,"score_mean":76.67,"score_std":4.16,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":18.33,"sr_std":7.64,"score_mean":36.67,"score_std":7.57,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.67,"score_std":2.52,"n":3},"tighten_nut":{"sr_mean":10.0,"sr_std":0.0,"score_mean":54.0,"score_std":1.73,"n":3},"install_gear":{"sr_mean":15.0,"sr_std":5.0,"score_mean":21.67,"score_std":3.51,"n":3},"collect_coffee_beans":{"sr_mean":3.33,"sr_std":2.89,"score_mean":34.33,"score_std":2.31,"n":3},"put_glass_in_glassbox":{"sr_mean":38.33,"sr_std":5.77,"score_mean":51.0,"score_std":6.56,"n":3},"flip_cup_collect_cookies":{"sr_mean":1.67,"sr_std":2.89,"score_mean":19.0,"score_std":8.66,"n":3},"frame_against_pen_holder":{"sr_mean":35.0,"sr_std":10.0,"score_mean":38.67,"score_std":7.64,"n":3}}},"InternVLA-A1-200k":{"val_train":{"pen":{"sr_mean":6.67,"sr_std":11.55,"score_mean":33.33,"score_std":6.51,"n":3},"dish":{"sr_mean":26.67,"sr_std":23.09,"score_mean":77.33,"score_std":11.55,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":44.0,"score_std":9.64,"n":3},"fruit":{"sr_mean":33.33,"sr_std":11.55,"score_mean":53.33,"score_std":8.33,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.33,"score_std":0.58,"n":3},"detergent":{"sr_mean":60.0,"sr_std":20.0,"score_mean":75.33,"score_std":20.4,"n":3},"microwave":{"sr_mean":20.0,"sr_std":0.0,"score_mean":48.67,"score_std":12.5,"n":3},"dishwasher":{"sr_mean":53.33,"sr_std":11.55,"score_mean":79.0,"score_std":1.73,"n":3},"soap_to_dish":{"sr_mean":80.0,"sr_std":34.64,"score_mean":80.0,"score_std":34.64,"n":3},"bowl_to_plate":{"sr_mean":6.67,"sr_std":11.55,"score_mean":6.67,"score_std":11.55,"n":3},"make_sandwich":{"sr_mean":93.33,"sr_std":11.55,"score_mean":98.33,"score_std":2.89,"n":3},"apple_from_shelf":{"sr_mean":53.33,"sr_std":11.55,"score_mean":53.33,"score_std":11.55,"n":3},"bookmark_on_book":{"sr_mean":66.67,"sr_std":11.55,"score_mean":66.67,"score_std":11.55,"n":3},"remote_to_holder":{"sr_mean":100.0,"sr_std":0.0,"score_mean":100.0,"score_std":0.0,"n":3},"salt_to_spice_rack":{"sr_mean":93.33,"sr_std":11.55,"score_mean":93.33,"score_std":11.55,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":20.0,"score_std":10.0,"n":3},"apple_to_fruit_bowl":{"sr_mean":20.0,"sr_std":20.0,"score_mean":20.0,"score_std":20.0,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":60.0,"sr_std":20.0,"score_mean":66.67,"score_std":25.17,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":40.0,"sr_std":20.0,"score_mean":40.0,"score_std":20.0,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"tighten_nut":{"sr_mean":33.33,"sr_std":30.55,"score_mean":60.0,"score_std":20.0,"n":3},"install_gear":{"sr_mean":13.33,"sr_std":11.55,"score_mean":13.33,"score_std":11.55,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"put_glass_in_glassbox":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":18.0,"score_std":17.09,"n":3},"frame_against_pen_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3}},"val_unseen":{"microwave":{"sr_mean":0.0,"sr_std":0.0,"score_mean":27.67,"score_std":10.79,"n":3},"make_sandwich":{"sr_mean":66.67,"sr_std":23.09,"score_mean":86.67,"score_std":7.64,"n":3},"pen":{"sr_mean":5.67,"sr_std":9.81,"score_mean":40.67,"score_std":13.28,"n":3},"dish":{"sr_mean":11.33,"sr_std":9.81,"score_mean":66.67,"score_std":5.77,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":56.0,"score_std":5.29,"n":3},"fruit":{"sr_mean":5.67,"sr_std":9.81,"score_mean":19.0,"score_std":7.21,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":3.0,"score_std":3.0,"n":3},"detergent":{"sr_mean":27.67,"sr_std":9.24,"score_mean":66.67,"score_std":9.24,"n":3},"dishwasher":{"sr_mean":50.0,"sr_std":17.0,"score_mean":76.0,"score_std":9.54,"n":3},"soap_to_dish":{"sr_mean":33.0,"sr_std":0.0,"score_mean":33.0,"score_std":0.0,"n":3},"bowl_to_plate":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"apple_from_shelf":{"sr_mean":50.0,"sr_std":17.0,"score_mean":50.0,"score_std":17.0,"n":3},"bookmark_on_book":{"sr_mean":33.33,"sr_std":16.5,"score_mean":33.33,"score_std":16.5,"n":3},"remote_to_holder":{"sr_mean":61.33,"sr_std":9.81,"score_mean":61.33,"score_std":9.81,"n":3},"salt_to_spice_rack":{"sr_mean":94.33,"sr_std":9.81,"score_mean":94.33,"score_std":9.81,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":16.67,"score_std":8.5,"n":3},"apple_to_fruit_bowl":{"sr_mean":22.33,"sr_std":9.24,"score_mean":22.33,"score_std":9.24,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":16.67,"sr_std":16.5,"score_mean":25.0,"score_std":8.0,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.33,"score_std":4.62,"n":3},"tighten_nut":{"sr_mean":40.0,"sr_std":0.0,"score_mean":60.0,"score_std":10.0,"n":3},"frame_against_pen_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"install_gear":{"sr_mean":5.67,"sr_std":9.81,"score_mean":11.0,"score_std":5.2,"n":3},"put_glass_in_glassbox":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"flip_cup_collect_cookies":{"sr_mean":17.0,"sr_std":0.0,"score_mean":25.0,"score_std":8.0,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3}},"test_mini":{"microwave":{"sr_mean":6.67,"sr_std":6.51,"score_mean":38.0,"score_std":1.73,"n":3},"make_sandwich":{"sr_mean":82.33,"sr_std":13.61,"score_mean":91.67,"score_std":7.57,"n":3},"pen":{"sr_mean":6.67,"sr_std":2.89,"score_mean":36.33,"score_std":4.04,"n":3},"dish":{"sr_mean":20.0,"sr_std":8.66,"score_mean":70.67,"score_std":5.86,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":49.33,"score_std":1.53,"n":3},"fruit":{"sr_mean":11.67,"sr_std":5.77,"score_mean":34.33,"score_std":8.14,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.0,"score_std":1.0,"n":3},"detergent":{"sr_mean":45.0,"sr_std":8.66,"score_mean":70.0,"score_std":6.24,"n":3},"dishwasher":{"sr_mean":45.0,"sr_std":5.0,"score_mean":71.33,"score_std":2.31,"n":3},"soap_to_dish":{"sr_mean":63.33,"sr_std":12.58,"score_mean":63.33,"score_std":12.58,"n":3},"bowl_to_plate":{"sr_mean":51.67,"sr_std":10.41,"score_mean":51.67,"score_std":10.41,"n":3},"apple_from_shelf":{"sr_mean":41.67,"sr_std":7.64,"score_mean":41.67,"score_std":7.64,"n":3},"bookmark_on_book":{"sr_mean":38.33,"sr_std":10.41,"score_mean":38.33,"score_std":10.41,"n":3},"remote_to_holder":{"sr_mean":76.67,"sr_std":2.89,"score_mean":76.67,"score_std":2.89,"n":3},"salt_to_spice_rack":{"sr_mean":86.67,"sr_std":10.41,"score_mean":86.67,"score_std":10.41,"n":3},"utensils_to_holder":{"sr_mean":15.0,"sr_std":0.0,"score_mean":35.33,"score_std":6.43,"n":3},"apple_to_fruit_bowl":{"sr_mean":28.33,"sr_std":10.41,"score_mean":28.33,"score_std":10.41,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":46.67,"sr_std":11.55,"score_mean":57.33,"score_std":6.81,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":16.67,"sr_std":2.89,"score_mean":25.0,"score_std":5.0,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"tighten_nut":{"sr_mean":26.67,"sr_std":10.41,"score_mean":51.0,"score_std":5.2,"n":3},"install_gear":{"sr_mean":8.33,"sr_std":2.89,"score_mean":10.67,"score_std":2.31,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.67,"score_std":1.15,"n":3},"put_glass_in_glassbox":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":16.0,"score_std":6.93,"n":3},"frame_against_pen_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3}}},"XVLA-200k":{"val_train":{"microwave":{"sr_mean":0.0,"sr_std":0.0,"score_mean":21.75,"score_std":7.68,"n":4},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":13.25,"score_std":5.32,"n":4},"dish":{"sr_mean":0.0,"sr_std":0.0,"score_mean":55.0,"score_std":6.83,"n":4},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":15.25,"score_std":5.25,"n":4},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":33.0,"score_std":8.87,"n":4},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.5,"score_std":2.08,"n":4},"detergent":{"sr_mean":0.0,"sr_std":0.0,"score_mean":23.25,"score_std":6.5,"n":4},"dishwasher":{"sr_mean":80.0,"sr_std":16.33,"score_mean":85.0,"score_std":12.91,"n":4},"soap_to_dish":{"sr_mean":75.0,"sr_std":10.0,"score_mean":75.0,"score_std":10.0,"n":4},"bowl_to_plate":{"sr_mean":65.0,"sr_std":19.15,"score_mean":65.0,"score_std":19.15,"n":4},"make_sandwich":{"sr_mean":15.0,"sr_std":19.15,"score_mean":55.0,"score_std":9.13,"n":4},"apple_from_shelf":{"sr_mean":65.0,"sr_std":19.15,"score_mean":65.0,"score_std":19.15,"n":4},"bookmark_on_book":{"sr_mean":75.0,"sr_std":19.15,"score_mean":75.0,"score_std":19.15,"n":4},"remote_to_holder":{"sr_mean":60.0,"sr_std":0.0,"score_mean":60.0,"score_std":0.0,"n":4},"salt_to_spice_rack":{"sr_mean":80.0,"sr_std":0.0,"score_mean":80.0,"score_std":0.0,"n":4},"utensils_to_holder":{"sr_mean":40.0,"sr_std":16.33,"score_mean":70.0,"score_std":8.16,"n":4},"apple_to_fruit_bowl":{"sr_mean":60.0,"sr_std":23.09,"score_mean":60.0,"score_std":23.09,"n":4},"perfume_to_cosmetics_rack":{"sr_mean":10.0,"sr_std":11.55,"score_mean":15.0,"score_std":5.77,"n":4},"teacup_to_saucer_teapot_to_tray":{"sr_mean":0.0,"sr_std":0.0,"score_mean":10.0,"score_std":8.16,"n":4},"peg_in_hole":{"sr_mean":5.0,"sr_std":10.0,"score_mean":12.5,"score_std":12.58,"n":4},"tighten_nut":{"sr_mean":5.0,"sr_std":10.0,"score_mean":40.0,"score_std":8.16,"n":4},"install_gear":{"sr_mean":20.0,"sr_std":16.33,"score_mean":25.0,"score_std":12.91,"n":4},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":6.75,"score_std":5.85,"n":4},"put_glass_in_glassbox":{"sr_mean":20.0,"sr_std":16.33,"score_mean":41.75,"score_std":27.42,"n":4},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":11.0,"score_std":13.11,"n":4},"frame_against_pen_holder":{"sr_mean":60.0,"sr_std":36.51,"score_mean":73.5,"score_std":22.28,"n":4}},"val_unseen":{"microwave":{"sr_mean":0.0,"sr_std":0.0,"score_mean":24.0,"score_std":11.17,"n":4},"make_sandwich":{"sr_mean":5.0,"sr_std":10.0,"score_mean":56.25,"score_std":2.5,"n":4},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":14.0,"score_std":6.98,"n":4},"dish":{"sr_mean":8.5,"sr_std":9.81,"score_mean":64.25,"score_std":5.06,"n":4},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":16.25,"score_std":3.4,"n":4},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":14.25,"score_std":7.18,"n":4},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.25,"score_std":0.96,"n":4},"detergent":{"sr_mean":4.25,"sr_std":8.5,"score_mean":19.75,"score_std":5.5,"n":4},"dishwasher":{"sr_mean":71.0,"sr_std":8.0,"score_mean":83.75,"score_std":5.5,"n":4},"soap_to_dish":{"sr_mean":71.0,"sr_std":20.93,"score_mean":71.0,"score_std":20.93,"n":4},"bowl_to_plate":{"sr_mean":62.75,"sr_std":8.5,"score_mean":62.75,"score_std":8.5,"n":4},"apple_from_shelf":{"sr_mean":71.0,"sr_std":8.0,"score_mean":71.0,"score_std":8.0,"n":4},"bookmark_on_book":{"sr_mean":25.0,"sr_std":21.43,"score_mean":25.0,"score_std":21.43,"n":4},"remote_to_holder":{"sr_mean":58.5,"sr_std":9.81,"score_mean":58.5,"score_std":9.81,"n":4},"salt_to_spice_rack":{"sr_mean":67.0,"sr_std":0.0,"score_mean":67.0,"score_std":0.0,"n":4},"utensils_to_holder":{"sr_mean":25.0,"sr_std":9.24,"score_mean":43.5,"score_std":12.56,"n":4},"apple_to_fruit_bowl":{"sr_mean":37.5,"sr_std":15.84,"score_mean":37.5,"score_std":15.84,"n":4},"perfume_to_cosmetics_rack":{"sr_mean":8.5,"sr_std":9.81,"score_mean":14.5,"score_std":8.19,"n":4},"teacup_to_saucer_teapot_to_tray":{"sr_mean":8.25,"sr_std":16.5,"score_mean":12.25,"score_std":14.34,"n":4},"tighten_nut":{"sr_mean":0.0,"sr_std":0.0,"score_mean":40.0,"score_std":8.16,"n":4},"frame_against_pen_holder":{"sr_mean":30.0,"sr_std":20.0,"score_mean":37.0,"score_std":20.0,"n":4},"peg_in_hole":{"sr_mean":4.25,"sr_std":8.5,"score_mean":8.5,"score_std":9.81,"n":4},"install_gear":{"sr_mean":16.5,"sr_std":19.05,"score_mean":25.0,"score_std":9.24,"n":4},"put_glass_in_glassbox":{"sr_mean":12.5,"sr_std":15.84,"score_mean":36.0,"score_std":16.89,"n":4},"flip_cup_collect_cookies":{"sr_mean":4.25,"sr_std":8.5,"score_mean":20.25,"score_std":17.06,"n":4},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.5,"score_std":5.0,"n":4}},"test_mini":{"microwave":{"sr_mean":0.0,"sr_std":0.0,"score_mean":26.25,"score_std":3.77,"n":4},"make_sandwich":{"sr_mean":11.75,"sr_std":11.47,"score_mean":53.0,"score_std":5.35,"n":4},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":13.25,"score_std":1.26,"n":4},"dish":{"sr_mean":5.0,"sr_std":5.77,"score_mean":56.5,"score_std":2.38,"n":4},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":13.5,"score_std":4.43,"n":4},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":23.0,"score_std":2.0,"n":4},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.0,"score_std":2.16,"n":4},"detergent":{"sr_mean":3.75,"sr_std":4.79,"score_mean":24.0,"score_std":4.76,"n":4},"dishwasher":{"sr_mean":73.75,"sr_std":4.79,"score_mean":86.0,"score_std":2.94,"n":4},"soap_to_dish":{"sr_mean":72.5,"sr_std":6.45,"score_mean":72.5,"score_std":6.45,"n":4},"bowl_to_plate":{"sr_mean":61.25,"sr_std":9.46,"score_mean":61.25,"score_std":9.46,"n":4},"apple_from_shelf":{"sr_mean":75.0,"sr_std":9.13,"score_mean":75.0,"score_std":9.13,"n":4},"bookmark_on_book":{"sr_mean":48.75,"sr_std":8.54,"score_mean":48.75,"score_std":8.54,"n":4},"remote_to_holder":{"sr_mean":31.25,"sr_std":2.5,"score_mean":31.25,"score_std":2.5,"n":4},"salt_to_spice_rack":{"sr_mean":67.5,"sr_std":2.89,"score_mean":67.5,"score_std":2.89,"n":4},"utensils_to_holder":{"sr_mean":42.5,"sr_std":2.89,"score_mean":65.0,"score_std":5.72,"n":4},"apple_to_fruit_bowl":{"sr_mean":60.0,"sr_std":9.13,"score_mean":60.0,"score_std":9.13,"n":4},"perfume_to_cosmetics_rack":{"sr_mean":15.0,"sr_std":7.07,"score_mean":17.5,"score_std":5.57,"n":4},"teacup_to_saucer_teapot_to_tray":{"sr_mean":7.5,"sr_std":6.45,"score_mean":15.75,"score_std":4.35,"n":4},"peg_in_hole":{"sr_mean":3.75,"sr_std":4.79,"score_mean":12.75,"score_std":4.57,"n":4},"tighten_nut":{"sr_mean":2.5,"sr_std":2.89,"score_mean":38.0,"score_std":5.42,"n":4},"install_gear":{"sr_mean":13.75,"sr_std":8.54,"score_mean":19.0,"score_std":6.16,"n":4},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":6.0,"score_std":5.35,"n":4},"put_glass_in_glassbox":{"sr_mean":22.5,"sr_std":12.58,"score_mean":41.25,"score_std":9.6,"n":4},"flip_cup_collect_cookies":{"sr_mean":1.25,"sr_std":2.5,"score_mean":5.25,"score_std":4.27,"n":4},"frame_against_pen_holder":{"sr_mean":23.75,"sr_std":9.46,"score_mean":36.75,"score_std":7.23,"n":4}}},"Pi0-200k":{"val_train":{"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.33,"score_std":4.04,"n":3},"dish":{"sr_mean":0.0,"sr_std":0.0,"score_mean":61.33,"score_std":4.62,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":32.67,"score_std":2.52,"n":3},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":4.0,"score_std":4.0,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.0,"score_std":2.0,"n":3},"detergent":{"sr_mean":73.33,"sr_std":11.55,"score_mean":91.0,"score_std":3.46,"n":3},"microwave":{"sr_mean":0.0,"sr_std":0.0,"score_mean":51.0,"score_std":1.73,"n":3},"dishwasher":{"sr_mean":86.67,"sr_std":23.09,"score_mean":93.33,"score_std":11.55,"n":3},"soap_to_dish":{"sr_mean":40.0,"sr_std":0.0,"score_mean":40.0,"score_std":0.0,"n":3},"bowl_to_plate":{"sr_mean":40.0,"sr_std":0.0,"score_mean":40.0,"score_std":0.0,"n":3},"make_sandwich":{"sr_mean":6.67,"sr_std":11.55,"score_mean":55.0,"score_std":13.23,"n":3},"apple_from_shelf":{"sr_mean":66.67,"sr_std":11.55,"score_mean":66.67,"score_std":11.55,"n":3},"bookmark_on_book":{"sr_mean":46.67,"sr_std":11.55,"score_mean":46.67,"score_std":11.55,"n":3},"remote_to_holder":{"sr_mean":86.67,"sr_std":11.55,"score_mean":86.67,"score_std":11.55,"n":3},"salt_to_spice_rack":{"sr_mean":73.33,"sr_std":23.09,"score_mean":73.33,"score_std":23.09,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":6.67,"score_std":11.55,"n":3},"apple_to_fruit_bowl":{"sr_mean":13.33,"sr_std":11.55,"score_mean":13.33,"score_std":11.55,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":46.67,"sr_std":11.55,"score_mean":46.67,"score_std":11.55,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":40.0,"sr_std":20.0,"score_mean":66.67,"score_std":11.55,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"tighten_nut":{"sr_mean":26.67,"sr_std":23.09,"score_mean":63.33,"score_std":11.55,"n":3},"install_gear":{"sr_mean":53.33,"sr_std":11.55,"score_mean":66.67,"score_std":5.77,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":3.33,"score_std":5.77,"n":3},"put_glass_in_glassbox":{"sr_mean":80.0,"sr_std":20.0,"score_mean":86.67,"score_std":13.5,"n":3},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"frame_against_pen_holder":{"sr_mean":13.33,"sr_std":11.55,"score_mean":13.33,"score_std":11.55,"n":3}},"val_unseen":{"microwave":{"sr_mean":6.67,"sr_std":11.55,"score_mean":57.67,"score_std":8.08,"n":3},"dishwasher":{"sr_mean":82.33,"sr_std":16.62,"score_mean":91.0,"score_std":8.54,"n":3},"make_sandwich":{"sr_mean":13.33,"sr_std":11.55,"score_mean":50.0,"score_std":10.0,"n":3},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":13.0,"score_std":8.19,"n":3},"dish":{"sr_mean":0.0,"sr_std":0.0,"score_mean":73.33,"score_std":9.07,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":30.67,"score_std":5.51,"n":3},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.0,"score_std":1.73,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":8.0,"score_std":2.65,"n":3},"detergent":{"sr_mean":94.33,"sr_std":9.81,"score_mean":96.33,"score_std":6.35,"n":3},"soap_to_dish":{"sr_mean":16.67,"sr_std":16.5,"score_mean":16.67,"score_std":16.5,"n":3},"bowl_to_plate":{"sr_mean":50.0,"sr_std":0.0,"score_mean":50.0,"score_std":0.0,"n":3},"apple_from_shelf":{"sr_mean":17.0,"sr_std":0.0,"score_mean":17.0,"score_std":0.0,"n":3},"bookmark_on_book":{"sr_mean":27.67,"sr_std":9.24,"score_mean":27.67,"score_std":9.24,"n":3},"remote_to_holder":{"sr_mean":72.33,"sr_std":9.24,"score_mean":72.33,"score_std":9.24,"n":3},"salt_to_spice_rack":{"sr_mean":77.67,"sr_std":9.24,"score_mean":77.67,"score_std":9.24,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":16.67,"score_std":8.5,"n":3},"apple_to_fruit_bowl":{"sr_mean":5.67,"sr_std":9.81,"score_mean":5.67,"score_std":9.81,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":38.67,"sr_std":9.81,"score_mean":44.67,"score_std":4.62,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":11.0,"sr_std":19.05,"score_mean":19.33,"score_std":12.66,"n":3},"tighten_nut":{"sr_mean":13.33,"sr_std":11.55,"score_mean":53.33,"score_std":11.55,"n":3},"frame_against_pen_holder":{"sr_mean":6.67,"sr_std":11.55,"score_mean":9.0,"score_std":10.15,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.67,"score_std":4.62,"n":3},"install_gear":{"sr_mean":55.33,"sr_std":38.68,"score_mean":72.0,"score_std":24.25,"n":3},"put_glass_in_glassbox":{"sr_mean":72.33,"sr_std":9.24,"score_mean":83.33,"score_std":5.51,"n":3},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":12.67,"score_std":8.08,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":19.33,"score_std":8.02,"n":3}},"test_mini":{"microwave":{"sr_mean":2.33,"sr_std":4.04,"score_mean":56.67,"score_std":2.52,"n":3},"make_sandwich":{"sr_mean":20.33,"sr_std":11.55,"score_mean":66.67,"score_std":4.73,"n":3},"pen":{"sr_mean":0.0,"sr_std":0.0,"score_mean":4.67,"score_std":2.89,"n":3},"dish":{"sr_mean":0.0,"sr_std":0.0,"score_mean":70.33,"score_std":2.52,"n":3},"shop":{"sr_mean":0.0,"sr_std":0.0,"score_mean":26.0,"score_std":3.46,"n":3},"fruit":{"sr_mean":0.0,"sr_std":0.0,"score_mean":3.33,"score_std":2.52,"n":3},"bottle":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.33,"score_std":1.53,"n":3},"detergent":{"sr_mean":88.33,"sr_std":2.89,"score_mean":96.33,"score_std":1.15,"n":3},"dishwasher":{"sr_mean":71.67,"sr_std":2.89,"score_mean":87.0,"score_std":2.0,"n":3},"soap_to_dish":{"sr_mean":26.67,"sr_std":5.77,"score_mean":26.67,"score_std":5.77,"n":3},"bowl_to_plate":{"sr_mean":50.0,"sr_std":0.0,"score_mean":50.0,"score_std":0.0,"n":3},"apple_from_shelf":{"sr_mean":25.0,"sr_std":10.0,"score_mean":25.0,"score_std":10.0,"n":3},"bookmark_on_book":{"sr_mean":25.0,"sr_std":5.0,"score_mean":25.0,"score_std":5.0,"n":3},"remote_to_holder":{"sr_mean":73.33,"sr_std":2.89,"score_mean":73.33,"score_std":2.89,"n":3},"salt_to_spice_rack":{"sr_mean":78.33,"sr_std":5.77,"score_mean":78.33,"score_std":5.77,"n":3},"utensils_to_holder":{"sr_mean":0.0,"sr_std":0.0,"score_mean":12.33,"score_std":2.52,"n":3},"apple_to_fruit_bowl":{"sr_mean":6.67,"sr_std":5.77,"score_mean":6.67,"score_std":5.77,"n":3},"perfume_to_cosmetics_rack":{"sr_mean":38.33,"sr_std":20.21,"score_mean":42.0,"score_std":16.37,"n":3},"teacup_to_saucer_teapot_to_tray":{"sr_mean":20.0,"sr_std":10.0,"score_mean":39.0,"score_std":6.56,"n":3},"peg_in_hole":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.33,"score_std":2.52,"n":3},"tighten_nut":{"sr_mean":18.33,"sr_std":10.41,"score_mean":55.33,"score_std":5.77,"n":3},"install_gear":{"sr_mean":36.67,"sr_std":10.41,"score_mean":57.67,"score_std":8.74,"n":3},"collect_coffee_beans":{"sr_mean":0.0,"sr_std":0.0,"score_mean":15.0,"score_std":2.0,"n":3},"put_glass_in_glassbox":{"sr_mean":50.0,"sr_std":10.0,"score_mean":61.67,"score_std":11.93,"n":3},"flip_cup_collect_cookies":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.33,"score_std":2.52,"n":3},"frame_against_pen_holder":{"sr_mean":5.0,"sr_std":0.0,"score_mean":8.33,"score_std":1.53,"n":3}}}},"agg_cluster":{"Pi0.5-200k":{"val_train":{"scene":{"Home Bedroom":{"sr_mean":86.67,"sr_std":11.55,"score_mean":90.0,"score_std":10.0,"n":3},"Home Bathroom":{"sr_mean":73.33,"sr_std":20.82,"score_mean":75.5,"score_std":17.2,"n":3},"Home Kitchen":{"sr_mean":38.67,"sr_std":6.11,"score_mean":58.13,"score_std":6.54,"n":3},"Home Living Room":{"sr_mean":31.11,"sr_std":10.18,"score_mean":43.0,"score_std":9.61,"n":3},"Home Study":{"sr_mean":33.33,"sr_std":6.67,"score_mean":38.67,"score_std":5.7,"n":3},"Supermarket":{"sr_mean":40.0,"sr_std":10.0,"score_mean":43.33,"score_std":9.52,"n":3},"Industrial":{"sr_mean":13.33,"sr_std":6.67,"score_mean":36.67,"score_std":3.33,"n":3},"Home Dining Room":{"sr_mean":15.56,"sr_std":3.85,"score_mean":46.11,"score_std":7.29,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.67,"score_std":1.15,"n":3}},"atomic_skill":{"Push":{"sr_mean":46.67,"sr_std":11.55,"score_mean":79.0,"score_std":7.21,"n":3},"Press":{"sr_mean":40.0,"sr_std":20.0,"score_mean":51.33,"score_std":14.01,"n":3},"Move":{"sr_mean":37.25,"sr_std":5.3,"score_mean":53.31,"score_std":5.65,"n":3},"Pull":{"sr_mean":43.33,"sr_std":5.77,"score_mean":77.33,"score_std":0.58,"n":3},"Grasp":{"sr_mean":32.05,"sr_std":5.12,"score_mean":48.1,"score_std":5.69,"n":3},"Place":{"sr_mean":31.39,"sr_std":5.67,"score_mean":48.58,"score_std":6.09,"n":3},"Sweep":{"sr_mean":21.33,"sr_std":2.31,"score_mean":51.47,"score_std":1.4,"n":3},"Handover":{"sr_mean":24.0,"sr_std":8.0,"score_mean":37.6,"score_std":9.99,"n":3},"Flip":{"sr_mean":13.33,"sr_std":15.28,"score_mean":26.5,"score_std":21.66,"n":3},"Pour":{"sr_mean":3.33,"sr_std":5.77,"score_mean":27.33,"score_std":13.32,"n":3},"Insert":{"sr_mean":0.0,"sr_std":0.0,"score_mean":14.11,"score_std":3.34,"n":3}},"range":{"Short Horizon":{"sr_mean":35.44,"sr_std":6.08,"score_mean":47.14,"score_std":7.1,"n":3},"Long Horizon":{"sr_mean":22.86,"sr_std":2.86,"score_mean":50.71,"score_std":1.89,"n":3}},"precision":{"Low":{"sr_mean":46.19,"sr_std":5.41,"score_mean":56.1,"score_std":6.08,"n":3},"Medium":{"sr_mean":18.33,"sr_std":7.22,"score_mean":40.96,"score_std":8.32,"n":3},"High":{"sr_mean":10.0,"sr_std":5.0,"score_mean":34.42,"score_std":1.94,"n":3}},"mobility":{"Mobile":{"sr_mean":38.25,"sr_std":5.3,"score_mean":53.09,"score_std":5.47,"n":3},"Fixed":{"sr_mean":15.24,"sr_std":9.18,"score_mean":34.57,"score_std":8.4,"n":3}}},"val_unseen":{"scene":{"Home Bedroom":{"sr_mean":44.33,"sr_std":9.81,"score_mean":50.0,"score_std":0.0,"n":3},"Home Bathroom":{"sr_mean":55.67,"sr_std":4.91,"score_mean":55.67,"score_std":4.91,"n":3},"Home Kitchen":{"sr_mean":38.6,"sr_std":7.21,"score_mean":62.2,"score_std":6.32,"n":3},"Home Living Room":{"sr_mean":35.56,"sr_std":5.5,"score_mean":46.78,"score_std":3.24,"n":3},"Home Study":{"sr_mean":27.78,"sr_std":5.5,"score_mean":36.56,"score_std":7.63,"n":3},"Supermarket":{"sr_mean":19.5,"sr_std":9.53,"score_mean":27.17,"score_std":11.06,"n":3},"Industrial":{"sr_mean":10.0,"sr_std":2.96,"score_mean":24.22,"score_std":3.89,"n":3},"Home Dining Room":{"sr_mean":13.61,"sr_std":3.52,"score_mean":44.0,"score_std":3.59,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.67,"score_std":2.08,"n":3}},"atomic_skill":{"Push":{"sr_mean":22.33,"sr_std":9.24,"score_mean":73.0,"score_std":11.14,"n":3},"Press":{"sr_mean":44.33,"sr_std":9.81,"score_mean":59.33,"score_std":8.62,"n":3},"Move":{"sr_mean":27.14,"sr_std":4.2,"score_mean":45.22,"score_std":2.66,"n":3},"Pull":{"sr_mean":14.5,"sr_std":5.29,"score_mean":66.5,"score_std":4.5,"n":3},"Grasp":{"sr_mean":26.51,"sr_std":2.05,"score_mean":42.88,"score_std":0.66,"n":3},"Place":{"sr_mean":27.1,"sr_std":1.69,"score_mean":44.36,"score_std":0.09,"n":3},"Sweep":{"sr_mean":12.73,"sr_std":1.22,"score_mean":50.33,"score_std":2.66,"n":3},"Handover":{"sr_mean":29.13,"sr_std":1.96,"score_mean":41.33,"score_std":2.95,"n":3},"Flip":{"sr_mean":22.83,"sr_std":4.91,"score_mean":35.67,"score_std":8.61,"n":3},"Pour":{"sr_mean":2.83,"sr_std":4.91,"score_mean":21.17,"score_std":8.28,"n":3},"Insert":{"sr_mean":2.67,"sr_std":2.31,"score_mean":14.33,"score_std":5.81,"n":3}},"range":{"Short Horizon":{"sr_mean":28.14,"sr_std":2.8,"score_mean":39.95,"score_std":1.74,"n":3},"Long Horizon":{"sr_mean":22.1,"sr_std":0.3,"score_mean":50.86,"score_std":2.3,"n":3}},"precision":{"Low":{"sr_mean":37.83,"sr_std":5.52,"score_mean":50.43,"score_std":3.32,"n":3},"Medium":{"sr_mean":15.21,"sr_std":2.08,"score_mean":38.08,"score_std":2.89,"n":3},"High":{"sr_mean":9.5,"sr_std":2.38,"score_mean":26.08,"score_std":3.82,"n":3}},"mobility":{"Mobile":{"sr_mean":29.54,"sr_std":3.76,"score_mean":46.32,"score_std":2.38,"n":3},"Fixed":{"sr_mean":18.29,"sr_std":2.72,"score_mean":33.57,"score_std":4.12,"n":3}}},"test_mini":{"scene":{"Home Bedroom":{"sr_mean":71.67,"sr_std":5.77,"score_mean":76.67,"score_std":4.16,"n":3},"Home Bathroom":{"sr_mean":60.0,"sr_std":4.33,"score_mean":62.17,"score_std":3.18,"n":3},"Home Kitchen":{"sr_mean":46.2,"sr_std":6.01,"score_mean":66.33,"score_std":4.4,"n":3},"Home Living Room":{"sr_mean":41.67,"sr_std":4.41,"score_mean":49.0,"score_std":3.48,"n":3},"Home Study":{"sr_mean":27.22,"sr_std":1.92,"score_mean":34.0,"score_std":1.2,"n":3},"Supermarket":{"sr_mean":25.83,"sr_std":2.89,"score_mean":33.67,"score_std":3.62,"n":3},"Industrial":{"sr_mean":8.33,"sr_std":1.67,"score_mean":27.78,"score_std":0.69,"n":3},"Home Dining Room":{"sr_mean":10.33,"sr_std":1.67,"score_mean":42.06,"score_std":3.15,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.67,"score_std":0.58,"n":3}},"atomic_skill":{"Push":{"sr_mean":40.0,"sr_std":0.0,"score_mean":74.33,"score_std":4.62,"n":3},"Press":{"sr_mean":38.33,"sr_std":5.77,"score_mean":51.0,"score_std":6.56,"n":3},"Move":{"sr_mean":33.61,"sr_std":1.82,"score_mean":50.27,"score_std":1.25,"n":3},"Pull":{"sr_mean":33.5,"sr_std":10.0,"score_mean":72.0,"score_std":3.5,"n":3},"Grasp":{"sr_mean":29.54,"sr_std":0.33,"score_mean":45.63,"score_std":0.16,"n":3},"Place":{"sr_mean":29.85,"sr_std":0.21,"score_mean":46.96,"score_std":0.49,"n":3},"Sweep":{"sr_mean":20.27,"sr_std":2.58,"score_mean":53.6,"score_std":0.4,"n":3},"Handover":{"sr_mean":27.33,"sr_std":1.53,"score_mean":41.47,"score_std":3.07,"n":3},"Flip":{"sr_mean":18.33,"sr_std":6.29,"score_mean":28.83,"score_std":8.04,"n":3},"Pour":{"sr_mean":4.17,"sr_std":2.89,"score_mean":27.67,"score_std":4.62,"n":3},"Insert":{"sr_mean":1.11,"sr_std":0.96,"score_mean":16.56,"score_std":0.51,"n":3}},"range":{"Short Horizon":{"sr_mean":31.16,"sr_std":0.95,"score_mean":42.74,"score_std":0.48,"n":3},"Long Horizon":{"sr_mean":25.14,"sr_std":3.24,"score_mean":53.48,"score_std":1.89,"n":3}},"precision":{"Low":{"sr_mean":44.19,"sr_std":1.97,"score_mean":55.52,"score_std":1.32,"n":3},"Medium":{"sr_mean":15.12,"sr_std":3.03,"score_mean":36.42,"score_std":2.41,"n":3},"High":{"sr_mean":7.08,"sr_std":1.91,"score_mean":29.42,"score_std":0.14,"n":3}},"mobility":{"Mobile":{"sr_mean":34.98,"sr_std":1.64,"score_mean":50.53,"score_std":1.16,"n":3},"Fixed":{"sr_mean":14.76,"sr_std":3.22,"score_mean":32.33,"score_std":3.18,"n":3}}}},"InternVLA-A1-200k":{"val_train":{"scene":{"Home Bedroom":{"sr_mean":60.0,"sr_std":20.0,"score_mean":66.67,"score_std":25.17,"n":3},"Home Bathroom":{"sr_mean":70.0,"sr_std":20.0,"score_mean":77.67,"score_std":18.28,"n":3},"Home Kitchen":{"sr_mean":49.33,"sr_std":2.31,"score_mean":59.47,"score_std":1.75,"n":3},"Home Living Room":{"sr_mean":46.67,"sr_std":6.67,"score_mean":46.67,"score_std":6.67,"n":3},"Home Study":{"sr_mean":24.44,"sr_std":3.85,"score_mean":33.33,"score_std":2.33,"n":3},"Supermarket":{"sr_mean":26.67,"sr_std":5.77,"score_mean":48.67,"score_std":9.57,"n":3},"Industrial":{"sr_mean":15.56,"sr_std":7.7,"score_mean":24.44,"score_std":3.85,"n":3},"Home Dining Room":{"sr_mean":16.67,"sr_std":5.77,"score_mean":36.22,"score_std":1.78,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.33,"score_std":0.58,"n":3}},"atomic_skill":{"Push":{"sr_mean":53.33,"sr_std":11.55,"score_mean":79.0,"score_std":1.73,"n":3},"Press":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"Move":{"sr_mean":43.92,"sr_std":3.78,"score_mean":55.86,"score_std":2.32,"n":3},"Pull":{"sr_mean":36.67,"sr_std":5.77,"score_mean":63.83,"score_std":5.39,"n":3},"Grasp":{"sr_mean":33.08,"sr_std":2.04,"score_mean":44.22,"score_std":1.83,"n":3},"Place":{"sr_mean":33.33,"sr_std":2.5,"score_mean":44.29,"score_std":2.42,"n":3},"Sweep":{"sr_mean":33.33,"sr_std":2.31,"score_mean":54.0,"score_std":1.4,"n":3},"Handover":{"sr_mean":18.67,"sr_std":6.11,"score_mean":38.13,"score_std":3.58,"n":3},"Flip":{"sr_mean":0.0,"sr_std":0.0,"score_mean":9.0,"score_std":8.54,"n":3},"Pour":{"sr_mean":16.67,"sr_std":5.77,"score_mean":35.67,"score_std":4.93,"n":3},"Insert":{"sr_mean":2.22,"sr_std":3.85,"score_mean":11.11,"score_std":2.17,"n":3}},"range":{"Short Horizon":{"sr_mean":31.23,"sr_std":3.22,"score_mean":37.89,"score_std":3.86,"n":3},"Long Horizon":{"sr_mean":38.1,"sr_std":1.65,"score_mean":61.38,"score_std":3.79,"n":3}},"precision":{"Low":{"sr_mean":40.48,"sr_std":0.82,"score_mean":51.93,"score_std":1.72,"n":3},"Medium":{"sr_mean":30.83,"sr_std":5.77,"score_mean":43.67,"score_std":6.7,"n":3},"High":{"sr_mean":11.67,"sr_std":5.77,"score_mean":18.33,"score_std":2.89,"n":3}},"mobility":{"Mobile":{"sr_mean":42.81,"sr_std":2.19,"score_mean":55.7,"score_std":1.03,"n":3},"Fixed":{"sr_mean":6.67,"sr_std":3.3,"score_mean":13.05,"score_std":4.0,"n":3}}},"val_unseen":{"scene":{"Home Bedroom":{"sr_mean":16.67,"sr_std":16.5,"score_mean":25.0,"score_std":8.0,"n":3},"Home Bathroom":{"sr_mean":30.33,"sr_std":4.62,"score_mean":49.83,"score_std":4.62,"n":3},"Home Kitchen":{"sr_mean":42.2,"sr_std":9.68,"score_mean":54.73,"score_std":4.64,"n":3},"Home Living Room":{"sr_mean":20.44,"sr_std":3.27,"score_mean":22.22,"score_std":2.83,"n":3},"Home Study":{"sr_mean":13.0,"sr_std":6.35,"score_mean":24.67,"score_std":9.61,"n":3},"Supermarket":{"sr_mean":25.0,"sr_std":8.5,"score_mean":53.0,"score_std":10.64,"n":3},"Industrial":{"sr_mean":15.22,"sr_std":3.27,"score_mean":23.67,"score_std":3.76,"n":3},"Home Dining Room":{"sr_mean":9.39,"sr_std":3.22,"score_mean":26.78,"score_std":2.43,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":3.0,"score_std":3.0,"n":3}},"atomic_skill":{"Push":{"sr_mean":50.0,"sr_std":17.0,"score_mean":76.0,"score_std":9.54,"n":3},"Press":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"Move":{"sr_mean":26.16,"sr_std":2.21,"score_mean":39.78,"score_std":1.34,"n":3},"Pull":{"sr_mean":25.0,"sr_std":8.5,"score_mean":51.83,"score_std":2.47,"n":3},"Grasp":{"sr_mean":20.79,"sr_std":1.1,"score_mean":33.83,"score_std":0.83,"n":3},"Place":{"sr_mean":20.21,"sr_std":1.97,"score_mean":32.88,"score_std":0.61,"n":3},"Sweep":{"sr_mean":23.33,"sr_std":7.75,"score_mean":49.27,"score_std":1.01,"n":3},"Handover":{"sr_mean":10.07,"sr_std":3.3,"score_mean":33.33,"score_std":2.84,"n":3},"Flip":{"sr_mean":8.5,"sr_std":0.0,"score_mean":12.5,"score_std":4.0,"n":3},"Pour":{"sr_mean":11.33,"sr_std":4.91,"score_mean":22.0,"score_std":7.0,"n":3},"Insert":{"sr_mean":1.89,"sr_std":3.27,"score_mean":13.56,"score_std":4.43,"n":3}},"range":{"Short Horizon":{"sr_mean":19.96,"sr_std":1.34,"score_mean":26.61,"score_std":1.54,"n":3},"Long Horizon":{"sr_mean":23.05,"sr_std":7.65,"score_mean":53.43,"score_std":4.5,"n":3}},"precision":{"Low":{"sr_mean":25.81,"sr_std":1.85,"score_mean":39.17,"score_std":1.49,"n":3},"Medium":{"sr_mean":16.71,"sr_std":1.49,"score_mean":32.54,"score_std":2.1,"n":3},"High":{"sr_mean":11.42,"sr_std":2.45,"score_mean":17.75,"score_std":2.82,"n":3}},"mobility":{"Mobile":{"sr_mean":25.16,"sr_std":1.95,"score_mean":41.25,"score_std":2.07,"n":3},"Fixed":{"sr_mean":8.95,"sr_std":1.4,"score_mean":13.71,"score_std":2.68,"n":3}}},"test_mini":{"scene":{"Home Bedroom":{"sr_mean":46.67,"sr_std":11.55,"score_mean":57.33,"score_std":6.81,"n":3},"Home Bathroom":{"sr_mean":54.17,"sr_std":10.41,"score_mean":66.67,"score_std":9.39,"n":3},"Home Kitchen":{"sr_mean":56.13,"sr_std":1.62,"score_mean":67.33,"score_std":0.9,"n":3},"Home Living Room":{"sr_mean":31.11,"sr_std":1.92,"score_mean":33.89,"score_std":2.55,"n":3},"Home Study":{"sr_mean":15.0,"sr_std":4.41,"score_mean":24.89,"score_std":4.73,"n":3},"Supermarket":{"sr_mean":20.83,"sr_std":3.82,"score_mean":45.5,"score_std":3.5,"n":3},"Industrial":{"sr_mean":11.67,"sr_std":4.41,"score_mean":20.56,"score_std":2.22,"n":3},"Home Dining Room":{"sr_mean":11.11,"sr_std":3.17,"score_mean":31.33,"score_std":4.7,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.0,"score_std":1.0,"n":3}},"atomic_skill":{"Push":{"sr_mean":45.0,"sr_std":5.0,"score_mean":71.33,"score_std":2.31,"n":3},"Press":{"sr_mean":0.0,"sr_std":0.0,"score_mean":0.0,"score_std":0.0,"n":3},"Move":{"sr_mean":37.1,"sr_std":2.06,"score_mean":50.69,"score_std":2.78,"n":3},"Pull":{"sr_mean":25.83,"sr_std":3.06,"score_mean":54.67,"score_std":1.76,"n":3},"Grasp":{"sr_mean":27.59,"sr_std":1.59,"score_mean":40.24,"score_std":2.04,"n":3},"Place":{"sr_mean":27.88,"sr_std":1.7,"score_mean":40.35,"score_std":1.99,"n":3},"Sweep":{"sr_mean":26.8,"sr_std":3.02,"score_mean":50.2,"score_std":1.91,"n":3},"Handover":{"sr_mean":11.33,"sr_std":1.53,"score_mean":33.93,"score_std":3.01,"n":3},"Flip":{"sr_mean":0.0,"sr_std":0.0,"score_mean":8.0,"score_std":3.46,"n":3},"Pour":{"sr_mean":5.83,"sr_std":2.89,"score_mean":25.17,"score_std":7.52,"n":3},"Insert":{"sr_mean":2.22,"sr_std":0.96,"score_mean":12.33,"score_std":1.0,"n":3}},"range":{"Short Horizon":{"sr_mean":27.02,"sr_std":2.95,"score_mean":34.58,"score_std":2.48,"n":3},"Long Horizon":{"sr_mean":29.14,"sr_std":2.1,"score_mean":55.62,"score_std":1.47,"n":3}},"precision":{"Low":{"sr_mean":35.24,"sr_std":2.94,"score_mean":48.5,"score_std":2.9,"n":3},"Medium":{"sr_mean":23.62,"sr_std":0.43,"score_mean":38.12,"score_std":2.25,"n":3},"High":{"sr_mean":8.75,"sr_std":3.31,"score_mean":15.58,"score_std":1.94,"n":3}},"mobility":{"Mobile":{"sr_mean":35.91,"sr_std":2.03,"score_mean":50.95,"score_std":2.76,"n":3},"Fixed":{"sr_mean":5.0,"sr_std":1.89,"score_mean":11.19,"score_std":0.3,"n":3}}}},"XVLA-200k":{"val_train":{"scene":{"Home Bedroom":{"sr_mean":10.0,"sr_std":11.55,"score_mean":15.0,"score_std":5.77,"n":4},"Home Bathroom":{"sr_mean":37.5,"sr_std":5.0,"score_mean":49.12,"score_std":1.75,"n":4},"Home Kitchen":{"sr_mean":56.0,"sr_std":3.27,"score_mean":71.0,"score_std":2.94,"n":4},"Home Living Room":{"sr_mean":40.0,"sr_std":12.17,"score_mean":47.83,"score_std":4.83,"n":4},"Home Study":{"sr_mean":31.67,"sr_std":8.39,"score_mean":43.33,"score_std":11.55,"n":4},"Supermarket":{"sr_mean":32.5,"sr_std":9.57,"score_mean":40.12,"score_std":11.15,"n":4},"Industrial":{"sr_mean":10.0,"sr_std":8.61,"score_mean":25.83,"score_std":8.33,"n":4},"Home Dining Room":{"sr_mean":10.0,"sr_std":3.85,"score_mean":31.25,"score_std":4.6,"n":4},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.5,"score_std":2.08,"n":4}},"atomic_skill":{"Push":{"sr_mean":80.0,"sr_std":16.33,"score_mean":85.0,"score_std":12.91,"n":4},"Press":{"sr_mean":20.0,"sr_std":16.33,"score_mean":41.75,"score_std":27.42,"n":4},"Move":{"sr_mean":36.76,"sr_std":1.13,"score_mean":49.85,"score_std":1.13,"n":4},"Pull":{"sr_mean":40.0,"sr_std":8.16,"score_mean":53.38,"score_std":6.1,"n":4},"Grasp":{"sr_mean":28.27,"sr_std":2.54,"score_mean":42.1,"score_std":1.28,"n":4},"Place":{"sr_mean":27.92,"sr_std":2.5,"score_mean":42.34,"score_std":1.2,"n":4},"Sweep":{"sr_mean":19.0,"sr_std":3.83,"score_mean":36.75,"score_std":4.73,"n":4},"Handover":{"sr_mean":12.0,"sr_std":7.3,"score_mean":31.2,"score_std":8.28,"n":4},"Flip":{"sr_mean":30.0,"sr_std":18.26,"score_mean":42.25,"score_std":17.36,"n":4},"Pour":{"sr_mean":0.0,"sr_std":0.0,"score_mean":22.0,"score_std":6.06,"n":4},"Insert":{"sr_mean":1.67,"sr_std":3.33,"score_mean":10.83,"score_std":4.99,"n":4}},"range":{"Short Horizon":{"sr_mean":33.68,"sr_std":4.3,"score_mean":43.18,"score_std":2.5,"n":4},"Long Horizon":{"sr_mean":13.57,"sr_std":2.74,"score_mean":39.14,"score_std":3.66,"n":4}},"precision":{"Low":{"sr_mean":42.5,"sr_std":5.13,"score_mean":52.98,"score_std":3.55,"n":4},"Medium":{"sr_mean":13.75,"sr_std":4.33,"score_mean":33.56,"score_std":5.21,"n":4},"High":{"sr_mean":7.5,"sr_std":6.45,"score_mean":21.06,"score_std":6.21,"n":4}},"mobility":{"Mobile":{"sr_mean":32.89,"sr_std":1.01,"score_mean":46.53,"score_std":0.82,"n":4},"Fixed":{"sr_mean":15.71,"sr_std":8.25,"score_mean":30.07,"score_std":6.08,"n":4}}},"val_unseen":{"scene":{"Home Bedroom":{"sr_mean":8.5,"sr_std":9.81,"score_mean":14.5,"score_std":8.19,"n":4},"Home Bathroom":{"sr_mean":37.62,"sr_std":14.48,"score_mean":45.38,"score_std":13.05,"n":4},"Home Kitchen":{"sr_mean":46.15,"sr_std":3.47,"score_mean":62.65,"score_std":1.59,"n":4},"Home Living Room":{"sr_mean":32.25,"sr_std":7.52,"score_mean":35.92,"score_std":6.11,"n":4},"Home Study":{"sr_mean":12.5,"sr_std":10.42,"score_mean":25.0,"score_std":10.1,"n":4},"Supermarket":{"sr_mean":35.5,"sr_std":4.0,"score_mean":43.62,"score_std":3.94,"n":4},"Industrial":{"sr_mean":6.92,"sr_std":5.25,"score_mean":24.5,"score_std":1.77,"n":4},"Home Dining Room":{"sr_mean":8.38,"sr_std":2.25,"score_mean":27.62,"score_std":3.34,"n":4},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.25,"score_std":0.96,"n":4}},"atomic_skill":{"Push":{"sr_mean":71.0,"sr_std":8.0,"score_mean":83.75,"score_std":5.5,"n":4},"Press":{"sr_mean":12.5,"sr_std":15.84,"score_mean":36.0,"score_std":16.89,"n":4},"Move":{"sr_mean":30.53,"sr_std":5.31,"score_mean":42.88,"score_std":4.82,"n":4},"Pull":{"sr_mean":35.5,"sr_std":4.0,"score_mean":53.88,"score_std":3.61,"n":4},"Grasp":{"sr_mean":22.72,"sr_std":4.28,"score_mean":35.96,"score_std":3.69,"n":4},"Place":{"sr_mean":21.66,"sr_std":4.3,"score_mean":35.42,"score_std":3.72,"n":4},"Sweep":{"sr_mean":15.2,"sr_std":2.1,"score_mean":37.15,"score_std":1.96,"n":4},"Handover":{"sr_mean":7.7,"sr_std":3.28,"score_mean":21.5,"score_std":4.89,"n":4},"Flip":{"sr_mean":17.12,"sr_std":9.47,"score_mean":28.62,"score_std":11.15,"n":4},"Pour":{"sr_mean":2.12,"sr_std":4.25,"score_mean":17.25,"score_std":6.12,"n":4},"Insert":{"sr_mean":1.42,"sr_std":2.83,"score_mean":9.33,"score_std":5.59,"n":4}},"range":{"Short Horizon":{"sr_mean":26.42,"sr_std":4.77,"score_mean":35.43,"score_std":4.83,"n":4},"Long Horizon":{"sr_mean":12.68,"sr_std":3.27,"score_mean":37.39,"score_std":0.88,"n":4}},"precision":{"Low":{"sr_mean":32.89,"sr_std":3.42,"score_mean":41.05,"score_std":4.34,"n":4},"Medium":{"sr_mean":13.69,"sr_std":7.86,"score_mean":35.16,"score_std":6.85,"n":4},"High":{"sr_mean":5.19,"sr_std":3.94,"score_mean":19.75,"score_std":1.74,"n":4}},"mobility":{"Mobile":{"sr_mean":27.54,"sr_std":5.2,"score_mean":40.14,"score_std":4.57,"n":4},"Fixed":{"sr_mean":9.64,"sr_std":2.0,"score_mean":24.61,"score_std":1.71,"n":4}}},"test_mini":{"scene":{"Home Bedroom":{"sr_mean":15.0,"sr_std":7.07,"score_mean":17.5,"score_std":5.57,"n":4},"Home Bathroom":{"sr_mean":38.12,"sr_std":3.75,"score_mean":48.25,"score_std":5.11,"n":4},"Home Kitchen":{"sr_mean":51.35,"sr_std":1.98,"score_mean":66.55,"score_std":1.31,"n":4},"Home Living Room":{"sr_mean":20.83,"sr_std":4.41,"score_mean":27.92,"score_std":3.14,"n":4},"Home Study":{"sr_mean":23.75,"sr_std":6.44,"score_mean":34.42,"score_std":5.96,"n":4},"Supermarket":{"sr_mean":37.5,"sr_std":4.56,"score_mean":44.25,"score_std":6.76,"n":4},"Industrial":{"sr_mean":6.67,"sr_std":3.6,"score_mean":23.25,"score_std":3.0,"n":4},"Home Dining Room":{"sr_mean":11.04,"sr_std":2.08,"score_mean":29.5,"score_std":0.59,"n":4},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.0,"score_std":2.16,"n":4}},"atomic_skill":{"Push":{"sr_mean":73.75,"sr_std":4.79,"score_mean":86.0,"score_std":2.94,"n":4},"Press":{"sr_mean":22.5,"sr_std":12.58,"score_mean":41.25,"score_std":9.6,"n":4},"Move":{"sr_mean":33.63,"sr_std":0.89,"score_mean":45.87,"score_std":0.94,"n":4},"Pull":{"sr_mean":36.88,"sr_std":2.39,"score_mean":56.12,"score_std":2.02,"n":4},"Grasp":{"sr_mean":24.73,"sr_std":1.07,"score_mean":37.54,"score_std":0.84,"n":4},"Place":{"sr_mean":23.67,"sr_std":1.15,"score_mean":36.99,"score_std":0.69,"n":4},"Sweep":{"sr_mean":17.1,"sr_std":2.22,"score_mean":36.95,"score_std":2.19,"n":4},"Handover":{"sr_mean":5.75,"sr_std":1.5,"score_mean":20.5,"score_std":1.09,"n":4},"Flip":{"sr_mean":12.5,"sr_std":5.4,"score_mean":21.0,"score_std":5.64,"n":4},"Pour":{"sr_mean":0.62,"sr_std":1.25,"score_mean":14.12,"score_std":2.25,"n":4},"Insert":{"sr_mean":1.25,"sr_std":1.6,"score_mean":10.67,"score_std":1.44,"n":4}},"range":{"Short Horizon":{"sr_mean":28.88,"sr_std":1.33,"score_mean":37.53,"score_std":1.01,"n":4},"Long Horizon":{"sr_mean":13.46,"sr_std":1.8,"score_mean":37.57,"score_std":1.3,"n":4}},"precision":{"Low":{"sr_mean":35.89,"sr_std":1.76,"score_mean":45.41,"score_std":1.51,"n":4},"Medium":{"sr_mean":15.06,"sr_std":1.05,"score_mean":33.06,"score_std":0.6,"n":4},"High":{"sr_mean":5.0,"sr_std":2.7,"score_mean":18.94,"score_std":2.08,"n":4}},"mobility":{"Mobile":{"sr_mean":30.29,"sr_std":1.04,"score_mean":43.0,"score_std":1.09,"n":4},"Fixed":{"sr_mean":9.64,"sr_std":1.8,"score_mean":22.71,"score_std":0.61,"n":4}}}},"Pi0-200k":{"val_train":{"scene":{"Home Bedroom":{"sr_mean":46.67,"sr_std":11.55,"score_mean":46.67,"score_std":11.55,"n":3},"Home Bathroom":{"sr_mean":56.67,"sr_std":5.77,"score_mean":65.5,"score_std":1.73,"n":3},"Home Kitchen":{"sr_mean":41.33,"sr_std":2.31,"score_mean":53.67,"score_std":4.04,"n":3},"Home Living Room":{"sr_mean":46.67,"sr_std":0.0,"score_mean":55.56,"score_std":3.85,"n":3},"Home Study":{"sr_mean":42.22,"sr_std":7.7,"score_mean":45.22,"score_std":6.95,"n":3},"Supermarket":{"sr_mean":33.33,"sr_std":5.77,"score_mean":49.67,"score_std":6.05,"n":3},"Industrial":{"sr_mean":26.67,"sr_std":6.67,"score_mean":43.33,"score_std":3.33,"n":3},"Home Dining Room":{"sr_mean":2.22,"sr_std":1.92,"score_mean":22.17,"score_std":3.66,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.0,"score_std":2.0,"n":3}},"atomic_skill":{"Push":{"sr_mean":86.67,"sr_std":23.09,"score_mean":93.33,"score_std":11.55,"n":3},"Press":{"sr_mean":80.0,"sr_std":20.0,"score_mean":86.67,"score_std":13.5,"n":3},"Move":{"sr_mean":32.16,"sr_std":2.72,"score_mean":46.41,"score_std":2.97,"n":3},"Pull":{"sr_mean":43.33,"sr_std":11.55,"score_mean":72.17,"score_std":4.91,"n":3},"Grasp":{"sr_mean":30.51,"sr_std":1.78,"score_mean":42.91,"score_std":1.54,"n":3},"Place":{"sr_mean":30.28,"sr_std":1.73,"score_mean":43.61,"score_std":1.13,"n":3},"Sweep":{"sr_mean":18.67,"sr_std":6.11,"score_mean":47.07,"score_std":4.8,"n":3},"Handover":{"sr_mean":17.33,"sr_std":4.62,"score_mean":28.2,"score_std":3.22,"n":3},"Flip":{"sr_mean":6.67,"sr_std":5.77,"score_mean":6.67,"score_std":5.77,"n":3},"Pour":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.0,"score_std":2.0,"n":3},"Insert":{"sr_mean":0.0,"sr_std":0.0,"score_mean":1.89,"score_std":1.71,"n":3}},"range":{"Short Horizon":{"sr_mean":32.98,"sr_std":1.22,"score_mean":40.7,"score_std":0.96,"n":3},"Long Horizon":{"sr_mean":23.81,"sr_std":3.3,"score_mean":48.9,"score_std":3.94,"n":3}},"precision":{"Low":{"sr_mean":39.05,"sr_std":0.82,"score_mean":47.52,"score_std":1.2,"n":3},"Medium":{"sr_mean":20.83,"sr_std":5.2,"score_mean":39.62,"score_std":4.5,"n":3},"High":{"sr_mean":20.0,"sr_std":5.0,"score_mean":33.33,"score_std":3.82,"n":3}},"mobility":{"Mobile":{"sr_mean":32.63,"sr_std":1.82,"score_mean":46.44,"score_std":2.69,"n":3},"Fixed":{"sr_mean":24.76,"sr_std":5.95,"score_mean":33.33,"score_std":4.55,"n":3}}},"val_unseen":{"scene":{"Home Bedroom":{"sr_mean":38.67,"sr_std":9.81,"score_mean":44.67,"score_std":4.62,"n":3},"Home Bathroom":{"sr_mean":55.5,"sr_std":4.77,"score_mean":56.5,"score_std":5.77,"n":3},"Home Kitchen":{"sr_mean":44.67,"sr_std":5.41,"score_mean":57.07,"score_std":2.14,"n":3},"Home Living Room":{"sr_mean":30.0,"sr_std":9.06,"score_mean":33.56,"score_std":6.05,"n":3},"Home Study":{"sr_mean":33.33,"sr_std":0.0,"score_mean":41.33,"score_std":1.15,"n":3},"Supermarket":{"sr_mean":8.5,"sr_std":0.0,"score_mean":23.83,"score_std":2.75,"n":3},"Industrial":{"sr_mean":22.89,"sr_std":15.19,"score_mean":42.67,"score_std":10.35,"n":3},"Home Dining Room":{"sr_mean":2.06,"sr_std":3.56,"score_mean":28.28,"score_std":3.0,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":8.0,"score_std":2.65,"n":3}},"atomic_skill":{"Push":{"sr_mean":82.33,"sr_std":16.62,"score_mean":91.0,"score_std":8.54,"n":3},"Press":{"sr_mean":72.33,"sr_std":9.24,"score_mean":83.33,"score_std":5.51,"n":3},"Move":{"sr_mean":24.65,"sr_std":3.62,"score_mean":38.78,"score_std":1.36,"n":3},"Pull":{"sr_mean":44.5,"sr_std":13.81,"score_mean":74.33,"score_std":8.13,"n":3},"Grasp":{"sr_mean":25.42,"sr_std":2.8,"score_mean":39.27,"score_std":2.27,"n":3},"Place":{"sr_mean":26.83,"sr_std":3.04,"score_mean":41.29,"score_std":2.38,"n":3},"Sweep":{"sr_mean":20.47,"sr_std":7.31,"score_mean":49.73,"score_std":4.45,"n":3},"Handover":{"sr_mean":20.2,"sr_std":0.35,"score_mean":29.93,"score_std":1.79,"n":3},"Flip":{"sr_mean":3.33,"sr_std":5.77,"score_mean":10.83,"score_std":5.92,"n":3},"Pour":{"sr_mean":0.0,"sr_std":0.0,"score_mean":6.83,"score_std":3.69,"n":3},"Insert":{"sr_mean":0.0,"sr_std":0.0,"score_mean":11.67,"score_std":4.7,"n":3}},"range":{"Short Horizon":{"sr_mean":24.79,"sr_std":2.87,"score_mean":35.3,"score_std":2.92,"n":3},"Long Horizon":{"sr_mean":27.14,"sr_std":2.85,"score_mean":50.05,"score_std":2.07,"n":3}},"precision":{"Low":{"sr_mean":34.21,"sr_std":1.74,"score_mean":42.67,"score_std":0.57,"n":3},"Medium":{"sr_mean":14.17,"sr_std":6.03,"score_mean":34.54,"score_std":3.59,"n":3},"High":{"sr_mean":17.17,"sr_std":11.39,"score_mean":36.83,"score_std":9.75,"n":3}},"mobility":{"Mobile":{"sr_mean":27.02,"sr_std":2.72,"score_mean":40.46,"score_std":1.3,"n":3},"Fixed":{"sr_mean":21.1,"sr_std":6.3,"score_mean":36.05,"score_std":7.54,"n":3}}},"test_mini":{"scene":{"Home Bedroom":{"sr_mean":38.33,"sr_std":20.21,"score_mean":42.0,"score_std":16.37,"n":3},"Home Bathroom":{"sr_mean":57.5,"sr_std":2.5,"score_mean":61.5,"score_std":2.65,"n":3},"Home Kitchen":{"sr_mean":44.07,"sr_std":1.53,"score_mean":58.87,"score_std":1.63,"n":3},"Home Living Room":{"sr_mean":32.78,"sr_std":3.47,"score_mean":40.22,"score_std":2.01,"n":3},"Home Study":{"sr_mean":25.0,"sr_std":4.41,"score_mean":30.44,"score_std":4.62,"n":3},"Supermarket":{"sr_mean":12.5,"sr_std":5.0,"score_mean":25.5,"score_std":3.61,"n":3},"Industrial":{"sr_mean":18.33,"sr_std":0.0,"score_mean":38.44,"score_std":1.92,"n":3},"Home Dining Room":{"sr_mean":1.5,"sr_std":1.42,"score_mean":25.72,"score_std":1.34,"n":3},"Logistics":{"sr_mean":0.0,"sr_std":0.0,"score_mean":5.33,"score_std":1.53,"n":3}},"atomic_skill":{"Push":{"sr_mean":71.67,"sr_std":2.89,"score_mean":87.0,"score_std":2.0,"n":3},"Press":{"sr_mean":50.0,"sr_std":10.0,"score_mean":61.67,"score_std":11.93,"n":3},"Move":{"sr_mean":25.75,"sr_std":1.41,"score_mean":40.8,"score_std":0.7,"n":3},"Pull":{"sr_mean":37.0,"sr_std":1.8,"score_mean":71.83,"score_std":1.89,"n":3},"Grasp":{"sr_mean":24.46,"sr_std":0.93,"score_mean":38.36,"score_std":0.62,"n":3},"Place":{"sr_mean":25.46,"sr_std":1.09,"score_mean":40.32,"score_std":0.93,"n":3},"Sweep":{"sr_mean":18.87,"sr_std":3.01,"score_mean":50.27,"score_std":2.61,"n":3},"Handover":{"sr_mean":18.67,"sr_std":0.58,"score_mean":27.27,"score_std":0.76,"n":3},"Flip":{"sr_mean":2.5,"sr_std":0.0,"score_mean":5.33,"score_std":1.61,"n":3},"Pour":{"sr_mean":0.0,"sr_std":0.0,"score_mean":2.83,"score_std":1.26,"n":3},"Insert":{"sr_mean":0.0,"sr_std":0.0,"score_mean":7.33,"score_std":1.2,"n":3}},"range":{"Short Horizon":{"sr_mean":23.98,"sr_std":1.11,"score_mean":33.81,"score_std":0.95,"n":3},"Long Horizon":{"sr_mean":25.76,"sr_std":1.65,"score_mean":50.71,"score_std":0.57,"n":3}},"precision":{"Low":{"sr_mean":33.14,"sr_std":1.55,"score_mean":42.17,"score_std":0.83,"n":3},"Medium":{"sr_mean":14.62,"sr_std":2.17,"score_mean":34.58,"score_std":1.92,"n":3},"High":{"sr_mean":13.75,"sr_std":0.0,"score_mean":32.58,"score_std":1.89,"n":3}},"mobility":{"Mobile":{"sr_mean":27.68,"sr_std":1.38,"score_mean":41.82,"score_std":0.78,"n":3},"Fixed":{"sr_mean":15.71,"sr_std":1.43,"score_mean":28.95,"score_std":3.03,"n":3}}}}},"agg_generalize":{"Pi0.5-200k":{"test_mini_score":{"Background":{"mean":50.3,"std":0.95,"n":3},"Instruction":{"mean":47.27,"std":1.31,"n":3},"Object":{"mean":42.23,"std":0.93,"n":3},"Mix":{"mean":40.4,"std":2.09,"n":3}},"test_mini_success_rate":{"Background":{"mean":34.6,"std":2.02,"n":3},"Instruction":{"mean":31.53,"std":2.73,"n":3},"Object":{"mean":28.6,"std":1.28,"n":3},"Mix":{"mean":23.3,"std":3.12,"n":3}},"val_train_score":{"Background":{"mean":55.13,"std":1.1,"n":3},"Instruction":{"mean":38.4,"std":3.72,"n":3},"Mix":{"mean":41.9,"std":7.22,"n":3},"Object":{"mean":34.67,"std":3.29,"n":3}},"val_train_success_rate":{"Background":{"mean":38.7,"std":1.56,"n":3},"Instruction":{"mean":24.5,"std":6.15,"n":3},"Object":{"mean":22.2,"std":3.67,"n":3},"Mix":{"mean":21.13,"std":9.81,"n":3}},"val_unseen_score":{"Background":{"mean":55.13,"std":1.1,"n":3},"Instruction":{"mean":38.4,"std":3.72,"n":3},"Mix":{"mean":41.9,"std":7.22,"n":3},"Object":{"mean":34.67,"std":3.29,"n":3}},"val_unseen_success_rate":{"Background":{"mean":38.7,"std":1.56,"n":3},"Instruction":{"mean":24.5,"std":6.15,"n":3},"Object":{"mean":22.2,"std":3.67,"n":3},"Mix":{"mean":21.13,"std":9.81,"n":3}}},"Pi0-200k":{"test_mini_score":{"Background":{"mean":44.17,"std":1.33,"n":3},"Instruction":{"mean":40.43,"std":2.25,"n":3},"Object":{"mean":34.57,"std":1.72,"n":3},"Mix":{"mean":32.2,"std":1.4,"n":3}},"test_mini_success_rate":{"Background":{"mean":29.77,"std":1.17,"n":3},"Instruction":{"mean":27.17,"std":2.35,"n":3},"Object":{"mean":23.87,"std":2.69,"n":3},"Mix":{"mean":17.97,"std":1.57,"n":3}},"val_train_score":{"Background":{"mean":44.53,"std":2.97,"n":3},"Instruction":{"mean":39.93,"std":2.65,"n":3},"Mix":{"mean":39.8,"std":0.85,"n":3},"Object":{"mean":31.47,"std":5.27,"n":3}},"val_train_success_rate":{"Background":{"mean":30.3,"std":5.04,"n":3},"Instruction":{"mean":30.4,"std":4.48,"n":3},"Object":{"mean":20.63,"std":3.61,"n":3},"Mix":{"mean":21.17,"std":1.44,"n":3}},"val_unseen_score":{"Background":{"mean":44.53,"std":2.97,"n":3},"Instruction":{"mean":39.93,"std":2.65,"n":3},"Mix":{"mean":39.8,"std":0.85,"n":3},"Object":{"mean":31.47,"std":5.27,"n":3}},"val_unseen_success_rate":{"Background":{"mean":30.3,"std":5.04,"n":3},"Instruction":{"mean":30.4,"std":4.48,"n":3},"Object":{"mean":20.63,"std":3.61,"n":3},"Mix":{"mean":21.17,"std":1.44,"n":3}}},"XVLA-200k":{"test_mini_score":{"Background":{"mean":43.23,"std":1.86,"n":4},"Instruction":{"mean":43.27,"std":2.5,"n":4},"Object":{"mean":31.23,"std":2.54,"n":4},"Mix":{"mean":31.7,"std":1.0,"n":4}},"test_mini_success_rate":{"Background":{"mean":30.0,"std":3.1,"n":4},"Instruction":{"mean":30.45,"std":2.96,"n":4},"Object":{"mean":21.07,"std":2.39,"n":4},"Mix":{"mean":18.73,"std":1.93,"n":4}},"val_train_score":{"Background":{"mean":43.62,"std":6.58,"n":4},"Instruction":{"mean":39.5,"std":6.7,"n":4},"Mix":{"mean":27.45,"std":1.48,"n":4},"Object":{"mean":32.77,"std":5.9,"n":4}},"val_train_success_rate":{"Background":{"mean":30.38,"std":10.88,"n":4},"Instruction":{"mean":27.2,"std":8.43,"n":4},"Object":{"mean":23.23,"std":4.9,"n":4},"Mix":{"mean":11.57,"std":3.64,"n":4}},"val_unseen_score":{"Background":{"mean":43.62,"std":6.58,"n":4},"Instruction":{"mean":39.5,"std":6.7,"n":4},"Mix":{"mean":27.45,"std":1.48,"n":4},"Object":{"mean":32.77,"std":5.9,"n":4}},"val_unseen_success_rate":{"Background":{"mean":30.38,"std":10.88,"n":4},"Instruction":{"mean":27.2,"std":8.43,"n":4},"Object":{"mean":23.23,"std":4.9,"n":4},"Mix":{"mean":11.57,"std":3.64,"n":4}}},"InternVLA-A1-200k":{"test_mini_score":{"Background":{"mean":42.27,"std":2.49,"n":3},"Instruction":{"mean":43.8,"std":2.13,"n":3},"Object":{"mean":37.67,"std":1.7,"n":3},"Mix":{"mean":35.13,"std":2.9,"n":3}},"test_mini_success_rate":{"Background":{"mean":29.33,"std":1.27,"n":3},"Instruction":{"mean":32.4,"std":3.44,"n":3},"Object":{"mean":25.83,"std":0.85,"n":3},"Mix":{"mean":21.53,"std":2.06,"n":3}},"val_train_score":{"Background":{"mean":40.93,"std":1.76,"n":3},"Instruction":{"mean":33.47,"std":0.7,"n":3},"Mix":{"mean":31.1,"std":3.22,"n":3},"Object":{"mean":28.1,"std":1.15,"n":3}},"val_train_success_rate":{"Background":{"mean":27.0,"std":2.7,"n":3},"Instruction":{"mean":21.57,"std":4.53,"n":3},"Object":{"mean":18.27,"std":2.71,"n":3},"Mix":{"mean":15.47,"std":2.83,"n":3}},"val_unseen_score":{"Background":{"mean":40.93,"std":1.76,"n":3},"Instruction":{"mean":33.47,"std":0.7,"n":3},"Mix":{"mean":31.1,"std":3.22,"n":3},"Object":{"mean":28.1,"std":1.15,"n":3}},"val_unseen_success_rate":{"Background":{"mean":27.0,"std":2.7,"n":3},"Instruction":{"mean":21.57,"std":4.53,"n":3},"Object":{"mean":18.27,"std":2.71,"n":3},"Mix":{"mean":15.47,"std":2.83,"n":3}}}},"cluster_map":{"scene":{"Home Bedroom":["perfume_to_cosmetics_rack"],"Home Bathroom":["detergent","soap_to_dish"],"Home Kitchen":["salt_to_spice_rack","dishwasher","bowl_to_plate","make_sandwich","utensils_to_holder"],"Home Living Room":["remote_to_holder","teacup_to_saucer_teapot_to_tray","frame_against_pen_holder"],"Home Study":["bookmark_on_book","put_glass_in_glassbox","pen"],"Supermarket":["apple_from_shelf","shop"],"Industrial":["install_gear","tighten_nut","peg_in_hole"],"Home Dining Room":["apple_to_fruit_bowl","microwave","dish","fruit","flip_cup_collect_cookies","collect_coffee_beans"],"Logistics":["bottle"]},"atomic_skill":{"Push":["dishwasher"],"Press":["put_glass_in_glassbox"],"Move":["salt_to_spice_rack","remote_to_holder","apple_from_shelf","bookmark_on_book","dishwasher","perfume_to_cosmetics_rack","soap_to_dish","apple_to_fruit_bowl","bowl_to_plate","make_sandwich","teacup_to_saucer_teapot_to_tray","utensils_to_holder","microwave","dish","fruit","bottle","shop"],"Pull":["dishwasher","microwave"],"Grasp":["salt_to_spice_rack","remote_to_holder","apple_from_shelf","bookmark_on_book","dishwasher","perfume_to_cosmetics_rack","detergent","soap_to_dish","put_glass_in_glassbox","apple_to_fruit_bowl","install_gear","bowl_to_plate","make_sandwich","teacup_to_saucer_teapot_to_tray","frame_against_pen_holder","tighten_nut","utensils_to_holder","microwave","dish","fruit","flip_cup_collect_cookies","pen","peg_in_hole","bottle","shop","collect_coffee_beans"],"Place":["salt_to_spice_rack","remote_to_holder","bookmark_on_book","dishwasher","perfume_to_cosmetics_rack","detergent","soap_to_dish","put_glass_in_glassbox","apple_to_fruit_bowl","install_gear","bowl_to_plate","make_sandwich","teacup_to_saucer_teapot_to_tray","frame_against_pen_holder","tighten_nut","utensils_to_holder","microwave","dish","fruit","flip_cup_collect_cookies","peg_in_hole","bottle","shop","collect_coffee_beans"],"Sweep":["dishwasher","make_sandwich","microwave","shop","collect_coffee_beans"],"Handover":["detergent","frame_against_pen_holder","fruit","flip_cup_collect_cookies","shop"],"Flip":["frame_against_pen_holder","flip_cup_collect_cookies"],"Pour":["fruit","flip_cup_collect_cookies"],"Insert":["pen","peg_in_hole","collect_coffee_beans"]},"range":{"Short Horizon":["salt_to_spice_rack","remote_to_holder","apple_from_shelf","bookmark_on_book","perfume_to_cosmetics_rack","soap_to_dish","put_glass_in_glassbox","apple_to_fruit_bowl","install_gear","bowl_to_plate","teacup_to_saucer_teapot_to_tray","frame_against_pen_holder","tighten_nut","utensils_to_holder","microwave","flip_cup_collect_cookies","pen","peg_in_hole","collect_coffee_beans"],"Long Horizon":["dishwasher","detergent","make_sandwich","dish","fruit","bottle","shop"]},"precision":{"Low":["salt_to_spice_rack","remote_to_holder","apple_from_shelf","bookmark_on_book","dishwasher","perfume_to_cosmetics_rack","detergent","apple_to_fruit_bowl","bowl_to_plate","frame_against_pen_holder","utensils_to_holder","microwave","fruit","shop"],"Medium":["soap_to_dish","put_glass_in_glassbox","make_sandwich","teacup_to_saucer_teapot_to_tray","dish","flip_cup_collect_cookies","pen","bottle"],"High":["install_gear","tighten_nut","peg_in_hole","collect_coffee_beans"]},"mobility":{"Mobile":["salt_to_spice_rack","remote_to_holder","apple_from_shelf","bookmark_on_book","dishwasher","perfume_to_cosmetics_rack","detergent","soap_to_dish","apple_to_fruit_bowl","bowl_to_plate","make_sandwich","teacup_to_saucer_teapot_to_tray","utensils_to_holder","microwave","dish","fruit","pen","bottle","shop"],"Fixed":["put_glass_in_glassbox","install_gear","frame_against_pen_holder","tighten_nut","flip_cup_collect_cookies","peg_in_hole","collect_coffee_beans"]}}};
+
+// ---------- helpers ----------
+function meanRange(arr, pad){
+  const lo = Math.min(...arr), hi = Math.max(...arr);
+  return [Math.max(0, lo-pad), hi+pad];
+}
+function barLayout(yMin, yMax, yTitle, h){
+  return {
+    height:h||320,
+    margin:{l:60,r:14,t:18,b:46},
+    paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    xaxis:{ tickfont:{family:'Inter',size:12,color:'#111827'}, showgrid:false, zeroline:false, fixedrange:true },
+    yaxis:{ title:{text:yTitle, font:{family:'Inter',size:12,color:'#6B7280'}}, range:[yMin,yMax],
+            gridcolor:'#F1F2F4', zeroline:false, ticksuffix:'%', tickfont:{family:'Inter',size:11,color:'#6B7280'}, fixedrange:true },
+    showlegend:false, font:{family:'Inter'},
+    annotations:[{xref:'paper',yref:'paper',x:0,y:-0.18,xanchor:'left',
+      text:'y-axis '+yMin+'–'+yMax+'%',
+      showarrow:false, font:{family:'Inter',size:10,color:'#9CA3AF',style:'italic'}}]
+  };
+}
+// ---------- Section 1: Top-line — BAR view (grouped bar with cluster dividers) ----------
+function toplineBar(divId, metric){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+  const splits = [
+    {label:'Test',               group:'Overall',
+       read:(m,k)=>P.agg_top[m][k=='sr'?'tm_sr':'tm_score']},
+    {label:'Mobile',             group:'Operating Mode',
+       read:(m,k)=>P.agg_top[m][k=='sr'?'mobile_manip_sr':'mobile_manip_score']},
+    {label:'Dexterous',           group:'Operating Mode',
+       read:(m,k)=>P.agg_top[m][k=='sr'?'table_top_manip_sr':'table_top_manip_score']},
+    {label:'Long<br>Horizon',    group:'Horizon',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.range['Long Horizon'];return {mean:v[k+'_mean'],std:v[k+'_std']}}},
+    {label:'Short<br>Horizon',   group:'Horizon',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.range['Short Horizon'];return {mean:v[k+'_mean'],std:v[k+'_std']}}},
+    {label:'Low<br>Precision',   group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.Low;return {mean:v[k+'_mean'],std:v[k+'_std']}}},
+    {label:'Medium<br>Precision',group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.Medium;return {mean:v[k+'_mean'],std:v[k+'_std']}}},
+    {label:'High<br>Precision',  group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.High;return {mean:v[k+'_mean'],std:v[k+'_std']}}}
+  ];
+  const k = metric;
+  const tmName = (k==='sr') ? 'Success Rate' : 'Score';
+  const meanMat = models.map(m => splits.map(sp => sp.read(m,k).mean));
+  const stdMat  = models.map(m => splits.map(sp => sp.read(m,k).std));
+  const tops    = meanMat.flatMap((row,mi) => row.map((v,si) => v + stdMat[mi][si]));
+  const yMax    = Math.ceil(Math.max(...tops) + 6);
+  const pad     = yMax * 0.025;
+  const ngrp = models.length;
+  const slot = 0.78 / ngrp;
+  const traces = models.map((m,mi) => ({
+    type:'bar', name: SHORT[ORDER.indexOf(m)],
+    x: splits.map(s=>s.label), y: meanMat[mi],
+    marker:{color: COLORS[ORDER.indexOf(m)]},
+    error_y:{type:'data', array: stdMat[mi], color:'#374151', thickness:1.2, width:5},
+    hovertemplate:'<b>'+SHORT[ORDER.indexOf(m)]+' · %{x}</b><br>'+tmName+': %{y:.2f}%<extra></extra>'
+  }));
+  const annots = [];
+  const shapes = [];
+  models.forEach((m,mi) => {
+    splits.forEach((_, si) => {
+      const xCenter = si + (mi - (ngrp-1)/2) * slot;
+      annots.push({
+        x: xCenter, y: meanMat[mi][si] + stdMat[mi][si] + pad,
+        xref:'x', yref:'y', text: meanMat[mi][si].toFixed(1),
+        showarrow:false,
+        font:{family:'Inter',size:10,color:'#111827',weight:600}
+      });
+    });
+  });
+  const sepX = [0.5, 2.5, 4.5];
+  sepX.forEach(x => shapes.push({
+    type:'line', xref:'x', yref:'paper',
+    x0:x, x1:x, y0:0, y1:1, line:{color:'#E5E7EB', width:1}
+  }));
+  const groupRanges = [
+    {label:'Overall',   center:0},
+    {label:'Operating Mode',  center:1.5},
+    {label:'Horizon',   center:3.5},
+    {label:'Precision', center:6}
+  ];
+  groupRanges.forEach(g => annots.push({
+    x:g.center, y:1.04, xref:'x', yref:'paper', xanchor:'center',
+    text:g.label, showarrow:false,
+    font:{family:'Inter',size:12,color:'#374151',weight:600}
+  }));
+  const layout = {
+    height:440, margin:{l:62,r:14,t:62,b:64},
+    barmode:'group', bargap:0.22, bargroupgap:0.06,
+    paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    xaxis:{tickfont:{size:11,color:'#111827'}, fixedrange:true, tickangle:0,
+           ticks:'outside', ticklen:4, tickcolor:'#fff'},
+    yaxis:{title:{text:tmName+' (%)', font:{size:12,color:'#6B7280'}},
+           range:[0,yMax], gridcolor:'#F1F2F4', ticksuffix:'%', fixedrange:true,
+           tickfont:{size:11,color:'#6B7280'}},
+    legend:{orientation:'h', y:1.16, x:1, xanchor:'right', font:{size:12}},
+    annotations: annots, shapes: shapes
+  };
+  Plotly.newPlot(divId, traces, layout, {displayModeBar:false,responsive:true});
+}
+toplineBar('topline_sr_bar',    'sr');
+toplineBar('topline_score_bar', 'score');
+
+// ---------- Section 1: Top-line — RADAR view ------------------
+// Helper: hex -> rgba string
+function hexToRgba(hex, a){
+  const r = parseInt(hex.slice(1,3),16),
+        g = parseInt(hex.slice(3,5),16),
+        b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+function toplineRadar(divId, metric){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+  // Each axis around the radar; readers return {mean, std} for the requested metric.
+  const splits = [
+    {label:'Test',  group:'Overall',
+       read:(m,k)=>{const v=P.agg_top[m][k=='sr'?'tm_sr':'tm_score']; return {mean:v.mean, std:v.std};}},
+    {label:'Mobile',     group:'Operating Mode',
+       read:(m,k)=>{const v=P.agg_top[m][k=='sr'?'mobile_manip_sr':'mobile_manip_score']; return {mean:v.mean, std:v.std};}},
+    {label:'Dexterous',   group:'Operating Mode',
+       read:(m,k)=>{const v=P.agg_top[m][k=='sr'?'table_top_manip_sr':'table_top_manip_score']; return {mean:v.mean, std:v.std};}},
+    {label:'Long Horizon',  group:'Horizon',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.range['Long Horizon']; return {mean:v[k+'_mean'], std:v[k+'_std']};}},
+    {label:'Short Horizon', group:'Horizon',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.range['Short Horizon']; return {mean:v[k+'_mean'], std:v[k+'_std']};}},
+    {label:'Low Precision',    group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.Low; return {mean:v[k+'_mean'], std:v[k+'_std']};}},
+    {label:'Medium Precision', group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.Medium; return {mean:v[k+'_mean'], std:v[k+'_std']};}},
+    {label:'High Precision',   group:'Precision',
+       read:(m,k)=>{const v=P.agg_cluster[m].test_mini.precision.High; return {mean:v[k+'_mean'], std:v[k+'_std']};}}
+  ];
+  const N = splits.length;
+  // Equal-spaced angles, 0..360. With Plotly polar default, angle 0 is at 3 o'clock; we set rotation later so angle 0 sits at top.
+  const angles = splits.map((_,i) => i * (360/N));
+  const k = metric;  // 'sr' or 'score'
+  const metricName = k==='sr' ? 'Success Rate' : 'Score';
+
+  // Compute rMax across all models' upper bounds, with a small headroom.
+  let rMax = 0;
+  models.forEach(m => splits.forEach((sp,i) => {
+    const {mean,std} = sp.read(m,k);
+    rMax = Math.max(rMax, mean + std);
+  }));
+  rMax = Math.ceil(rMax / 5) * 5 + 5;
+
+  // Cluster background sectors
+  const sectors = [
+    {label:'Overall',   start:-22.5, end:22.5,  color:'rgba(160,166,178,0.10)'},
+    {label:'Operating Mode',  start: 22.5, end:112.5, color:'rgba(147,129,255,0.13)'},
+    {label:'Horizon',   start:112.5, end:202.5, color:'rgba(255,143,163,0.13)'},
+    {label:'Precision', start:202.5, end:337.5, color:'rgba(255,214,112,0.16)'}
+  ];
+
+  const traces = [];
+  // 1. Cluster sector backgrounds (drawn first so they sit underneath everything else).
+  sectors.forEach(s => {
+    const ths = [s.start], rs = [0];
+    for (let a = s.start; a <= s.end; a += 2) { ths.push(a); rs.push(rMax * 1.10); }
+    ths.push(s.end); rs.push(0);
+    traces.push({
+      type:'scatterpolar', mode:'lines',
+      theta: ths, r: rs,
+      fill:'toself', fillcolor:s.color,
+      line:{color:'rgba(0,0,0,0)'},
+      hoverinfo:'skip', showlegend:false
+    });
+  });
+  // 2. Cluster names (in the outer ring of each sector).
+  sectors.forEach(s => {
+    const mid = (s.start + s.end) / 2;
+    traces.push({
+      type:'scatterpolar', mode:'text',
+      theta:[mid], r:[rMax * 1.05],
+      text:[s.label],
+      textfont:{family:'Inter', size:10, color:'#6B7280', weight:700},
+      hoverinfo:'skip', showlegend:false
+    });
+  });
+
+  // 3. Per-model variance band + mean polygon
+  models.forEach(m => {
+    const idx = ORDER.indexOf(m);
+    const color = COLORS[idx];
+    const meanArr = [], upperArr = [], lowerArr = [];
+    splits.forEach((sp,j) => {
+      const {mean, std} = sp.read(m,k);
+      meanArr.push(mean);
+      upperArr.push(mean + std);
+      lowerArr.push(Math.max(0, mean - std));
+    });
+    // Variance band — closed polygon (upper sweep + reversed lower sweep).
+    const bandTheta = [...angles, ...angles.slice().reverse(), angles[0]];
+    const bandR     = [...upperArr, ...lowerArr.slice().reverse(), upperArr[0]];
+    traces.push({
+      type:'scatterpolar', mode:'lines',
+      theta: bandTheta, r: bandR,
+      fill:'toself', fillcolor: hexToRgba(color, 0.16),
+      line:{color:'rgba(0,0,0,0)'},
+      hoverinfo:'skip', showlegend:false
+    });
+    // Mean polygon (closed).
+    const meanTheta = [...angles, angles[0]];
+    const meanR     = [...meanArr, meanArr[0]];
+    const meanLabels = [...splits.map(s=>s.label), splits[0].label];
+    traces.push({
+      type:'scatterpolar', mode:'lines+markers',
+      theta: meanTheta, r: meanR,
+      line:{color: color, width: 2.4},
+      marker:{color: color, size: 6, line:{color:'#fff', width:1.2}},
+      name: SHORT[idx],
+      customdata: meanLabels,
+      hovertemplate: `<b>${SHORT[idx]}</b><br>%{customdata}: %{r:.2f}%<extra></extra>`
+    });
+  });
+
+  const layout = {
+    height: 480,
+    margin:{l:30, r:30, t:36, b:50},
+    paper_bgcolor:'#fff',
+    title:{text: 'Test · '+metricName,
+           font:{family:'Fraunces', size:15, color:'#111827', weight:600},
+           x:0.02, xanchor:'left', y:0.98, yanchor:'top'},
+    polar:{
+      bgcolor:'#fff',
+      radialaxis:{
+        visible:true, range:[0, rMax * 1.10],
+        tickvals: [...Array(Math.floor(rMax/10)+1)].map((_,i)=>i*10),
+        ticksuffix:'%',
+        tickfont:{size:10, color:'#9CA3AF'},
+        gridcolor:'#E5E7EB',
+        angle:90, tickangle:90
+      },
+      angularaxis:{
+        rotation:90, direction:'clockwise',
+        tickvals: angles,
+        ticktext: splits.map(s=>s.label),
+        tickfont:{family:'Inter', size:11, color:'#374151'},
+        gridcolor:'#F1F2F4'
+      }
+    },
+    showlegend:true,
+    legend:{orientation:'h', y:-0.04, x:0.5, xanchor:'center', font:{size:12}},
+    font:{family:'Inter'}
+  };
+  Plotly.newPlot(divId, traces, layout, {displayModeBar:false, responsive:true});
+}
+toplineRadar('topline_sr_radar',    'sr');
+toplineRadar('topline_score_radar', 'score');
+
+// ---------- Section 2: scatter ----------
+function scatter(divId, srKey, tmKey, axisTitle, axisMin, axisMax){
+  const traces = [{type:'scatter',mode:'lines',x:[axisMin,axisMax],y:[axisMin,axisMax],
+                   line:{color:'#D1D5DB',width:1,dash:'dot'},hoverinfo:'skip',showlegend:false}];
+  ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'].forEach((m,idx) => {
+    const i = ORDER.indexOf(m);
+    const xs = P.agg_top[m][srKey].values;
+    const ys = P.agg_top[m][tmKey].values;
+    if (xs.length > 1) {
+      traces.push({type:'scatter', mode:'markers', x:xs, y:ys, name:SHORT[i]+' (seeds)',
+        marker:{color:COLORS[i], size:8, opacity:.45, line:{width:0}}, showlegend:false,
+        hovertemplate:'<b>'+SHORT[i]+'</b><br>x: %{x:.2f}%<br>y: %{y:.2f}%<extra></extra>'});
+    }
+    const mx = xs.reduce((a,b)=>a+b,0)/xs.length;
+    const my = ys.reduce((a,b)=>a+b,0)/ys.length;
+    traces.push({type:'scatter', mode:'markers+text', x:[mx], y:[my],
+      marker:{color:COLORS[i], size:18, line:{color:'#fff',width:2}},
+      text:[SHORT[i]], textposition:'top right',
+      textfont:{family:'Inter',size:13,color:'#111827',weight:600},
+      hovertemplate:'<b>'+SHORT[i]+(xs.length>1?' (mean)':' (n=1)')+'</b><br>VT: %{x:.2f}%<br>TM: %{y:.2f}%<extra></extra>',
+      showlegend:false, cliponaxis:false});
+  });
+  const layout = {
+    height:400, margin:{l:60,r:24,t:18,b:60}, paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    xaxis:{title:{text:'Validation-Train · '+axisTitle,font:{size:12,color:'#6B7280'}},
+           range:[axisMin,axisMax], gridcolor:'#F1F2F4', ticksuffix:'%', fixedrange:true, tickfont:{size:11,color:'#6B7280'}},
+    yaxis:{title:{text:'Test · '+axisTitle,font:{size:12,color:'#6B7280'}},
+           range:[axisMin,axisMax], gridcolor:'#F1F2F4', ticksuffix:'%', fixedrange:true,
+           scaleanchor:'x',scaleratio:1, tickfont:{size:11,color:'#6B7280'}},
+    annotations:[
+      {x:axisMax-(axisMax-axisMin)*0.04,y:axisMax-(axisMax-axisMin)*0.04,xref:'x',yref:'y',
+       text:'y = x',showarrow:false,font:{size:11,color:'#9CA3AF',style:'italic'}},
+      {xref:'paper',yref:'paper',x:0,y:-0.18,xanchor:'left',
+       text:'axes truncated · '+axisMin+'-'+axisMax+'%', showarrow:false,
+       font:{size:10,color:'#9CA3AF',style:'italic'}}],
+    showlegend:false, font:{family:'Inter'}
+  };
+  Plotly.newPlot(divId, traces, layout, {displayModeBar:false, responsive:true});
+}
+scatter('scatter_sr', 'vt_sr', 'tm_sr', 'Success Rate', 18, 36);
+scatter('scatter_score', 'vt_score', 'tm_score', 'Score', 32, 50);
+
+// ---------- Section 3: cluster bars ----------
+function clusterBars(divId, cat, height){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+  const clusters = Object.keys(P.cluster_map[cat]);
+  // Show two-line labels for multi-word categories so they fit horizontally
+  const tickLabels = clusters.map(c => c.indexOf(' ')>=0 ? c.replace(' ','<br>') : c);
+  const meanMat = models.map(m => clusters.map(c => P.agg_cluster[m].test_mini[cat][c].sr_mean));
+  const stdMat  = models.map(m => clusters.map(c => P.agg_cluster[m].test_mini[cat][c].sr_std));
+  const allTops = meanMat.flatMap((row,mi) => row.map((v,ci) => v + stdMat[mi][ci]));
+  const yMax = Math.ceil(Math.max(...allTops)*1.18);
+  const pad = yMax * 0.025;
+  const ngrp = models.length;
+  const groupWidth = 0.78;
+  const slot = groupWidth / ngrp;
+  const annots = [];
+  const traces = models.map((m,i) => ({
+    type:'bar', name: SHORT[ORDER.indexOf(m)],
+    x: tickLabels, y: meanMat[i],
+    marker:{color: COLORS[ORDER.indexOf(m)]},
+    error_y:{type:'data', array: stdMat[i], color:'#374151', thickness:1.0, width:4},
+    customdata: clusters,
+    hovertemplate:'<b>%{customdata}</b> · '+SHORT[ORDER.indexOf(m)]+'<br>SR: %{y:.1f}%<extra></extra>'
+  }));
+  models.forEach((m, mi) => {
+    clusters.forEach((c, ci) => {
+      const xCenter = ci + (mi - (ngrp-1)/2) * slot;
+      annots.push({
+        x: xCenter, y: meanMat[mi][ci] + stdMat[mi][ci] + pad,
+        xref:'x', yref:'y',
+        text: meanMat[mi][ci].toFixed(1),
+        showarrow:false,
+        font:{family:'Inter',size:9.5,color:'#111827',weight:600}
+      });
+    });
+  });
+  const layout = {
+    height:height||360, margin:{l:60,r:14,t:36,b:90}, barmode:'group',
+    bargap:0.18, bargroupgap:0.05,
+    paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    title:{text:'Test SR by '+(({mobility:'Operating Mode', atomic_skill:'Atomic skill', range:'Range', precision:'Precision', scene:'Scene'})[cat] || cat.replace('_',' ').replace(/^./, c => c.toUpperCase())), font:{family:'Fraunces',size:15,color:'#111827',weight:600},x:0.02,xanchor:'left',y:0.98,yanchor:'top'},
+    xaxis:{tickfont:{size:11,color:'#111827'}, fixedrange:true, tickangle:0,
+           ticks:'outside', ticklen:4, tickcolor:'#fff'},
+    yaxis:{range:[0,yMax],gridcolor:'#F1F2F4',ticksuffix:'%',fixedrange:true,tickfont:{size:11,color:'#6B7280'}},
+    legend:{orientation:'h',y:-0.28,x:0.5,xanchor:'center',font:{size:11}},
+    annotations: annots
+  };
+  Plotly.newPlot(divId, traces, layout, {displayModeBar:false,responsive:true});
+}
+clusterBars('cluster_mobility', 'mobility');
+clusterBars('cluster_range',    'range');
+clusterBars('cluster_precision','precision');
+clusterBars('cluster_atomic',   'atomic_skill', 360);
+clusterBars('cluster_scene',    'scene', 380);
+
+// ---------- Section 4: per-task complementarity (Test) ----------
+(function(){
+  const tasks = Object.keys(P.agg_task['Pi0-200k'].test_mini);
+  const rows = tasks.map(t => {
+    const pi0  = P.agg_task['Pi0-200k'].test_mini[t].sr_mean;
+    const pi05 = P.agg_task['Pi0.5-200k'].test_mini[t].sr_mean;
+    const xvla = P.agg_task['XVLA-200k'].test_mini[t].sr_mean;
+    return {task:t, delta:(pi0+pi05)/2 - xvla, pi0, pi05, xvla};
+  }).sort((a,b)=>b.delta-a.delta);
+  const colors = rows.map(r => r.delta>=0 ? '#9381FF' : '#FFD670');
+  const trace = {
+    type:'bar', orientation:'h',
+    x: rows.map(r=>r.delta),
+    y: rows.map(r=>r.task),
+    marker:{color:colors},
+    text: rows.map(r=>(r.delta>0?'+':'')+r.delta.toFixed(1)),
+    textposition:'outside', cliponaxis:false,
+    textfont:{family:'Inter',size:11,color:'#111827',weight:600},
+    customdata: rows.map(r=>[r.pi0,r.pi05,r.xvla]),
+    hovertemplate:'<b>%{y}</b><br>Pi0: %{customdata[0]:.1f}%<br>Pi0.5: %{customdata[1]:.1f}%<br>XVLA: %{customdata[2]:.1f}%<br>Δ(Pi-XVLA): %{x:+.1f}<extra></extra>'
+  };
+  const layout = {
+    height: Math.max(420, 22*rows.length+80),
+    margin:{l:200,r:60,t:20,b:40}, paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    xaxis:{title:{text:'(Pi0 + Pi0.5)/2 − XVLA · Test SR (pp)',font:{size:12,color:'#6B7280'}},
+           gridcolor:'#F1F2F4',zeroline:true,zerolinecolor:'#9CA3AF',zerolinewidth:1,fixedrange:true,tickfont:{size:11,color:'#6B7280'}},
+    yaxis:{tickfont:{family:'JetBrains Mono',size:11,color:'#374151'},fixedrange:true,automargin:true},
+    showlegend:false,
+    annotations:[
+      {xref:'paper',yref:'paper',x:0,y:1.04,text:'<b style="color:#FFD670">← XVLA wins</b>',showarrow:false,xanchor:'left',font:{size:11,color:'#FFD670'}},
+      {xref:'paper',yref:'paper',x:1,y:1.04,text:'<b style="color:#9381FF">Pi-family wins →</b>',showarrow:false,xanchor:'right',font:{size:11,color:'#9381FF'}}
+    ]
+  };
+  Plotly.newPlot('task_diverge', [trace], layout, {displayModeBar:false,responsive:true});
+})();
+
+// Top tasks per model & hard tasks tables
+(function(){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k'];
+  function topN(model, n){
+    const t = P.agg_task[model].test_mini;
+    return Object.entries(t).map(([k,v])=>({task:k, sr:v.sr_mean, score:v.score_mean})).sort((a,b)=>b.sr-a.sr).slice(0,n);
+  }
+  const lists = {};
+  models.forEach(m => lists[m] = topN(m, 8));
+  let html = '<table class="compact"><thead><tr><th>#</th><th>Pi0</th><th class="r">SR</th><th>Pi0.5</th><th class="r">SR</th><th>XVLA</th><th class="r">SR</th></tr></thead><tbody>';
+  for (let i=0;i<8;i++){
+    html += '<tr><td>'+(i+1)+'</td>'+
+      '<td>'+lists['Pi0-200k'][i].task+'</td><td class="r">'+lists['Pi0-200k'][i].sr.toFixed(1)+'%</td>'+
+      '<td>'+lists['Pi0.5-200k'][i].task+'</td><td class="r">'+lists['Pi0.5-200k'][i].sr.toFixed(1)+'%</td>'+
+      '<td>'+lists['XVLA-200k'][i].task+'</td><td class="r">'+lists['XVLA-200k'][i].sr.toFixed(1)+'%</td></tr>';
+  }
+  html += '</tbody></table>';
+  document.getElementById('tbl_top').innerHTML = html;
+  // Hard tasks
+  const t0 = P.agg_task['Pi0-200k'].test_mini;
+  const tasks = Object.keys(t0);
+  const hard = tasks.map(t => ({
+    task: t,
+    pi0:  P.agg_task['Pi0-200k'].test_mini[t].sr_mean,
+    pi05: P.agg_task['Pi0.5-200k'].test_mini[t].sr_mean,
+    xvla: P.agg_task['XVLA-200k'].test_mini[t].sr_mean,
+  })).filter(r => Math.max(r.pi0,r.pi05,r.xvla) <= 5).sort((a,b)=>(a.pi0+a.pi05+a.xvla)-(b.pi0+b.pi05+b.xvla));
+  let h2 = '<table class="compact"><thead><tr><th>Task</th><th class="r">Pi0</th><th class="r">Pi0.5</th><th class="r">XVLA</th></tr></thead><tbody>';
+  hard.forEach(r => h2 += '<tr><td>'+r.task+'</td><td class="r">'+r.pi0.toFixed(1)+'%</td><td class="r">'+r.pi05.toFixed(1)+'%</td><td class="r">'+r.xvla.toFixed(1)+'%</td></tr>');
+  h2 += '</tbody></table>';
+  document.getElementById('tbl_hard').innerHTML = h2;
+})();
+
+// ---------- Section 5: generalization ----------
+function genBars(divId, sm, title, h){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+  const labels = ['Background','Instruction','Object','Mix'];
+  const meanMat = models.map(m => labels.map(l => P.agg_generalize[m]?.[sm]?.[l]?.mean ?? null));
+  const stdMat  = models.map(m => labels.map(l => P.agg_generalize[m]?.[sm]?.[l]?.std ?? 0));
+  const tops = meanMat.flatMap((row,mi) => row.map((v,li) => v==null?null:v + stdMat[mi][li])).filter(v=>v!=null);
+  const allY = meanMat.flatMap(r=>r).filter(v=>v!=null);
+  const yMin = Math.max(0, Math.floor(Math.min(...allY)-3));
+  const yMax = Math.ceil(Math.max(...tops)+6);
+  const pad = (yMax - yMin) * 0.04;
+  const ngrp = models.length;
+  const groupWidth = 0.78;
+  const slot = groupWidth / ngrp;
+  const traces = models.map((m,i) => ({
+    type:'bar', name: SHORT[ORDER.indexOf(m)],
+    x: labels, y: meanMat[i],
+    marker:{color: COLORS[ORDER.indexOf(m)]},
+    error_y:{type:'data', array: stdMat[i], color:'#374151', thickness:1, width:4},
+    hovertemplate:'<b>'+SHORT[ORDER.indexOf(m)]+' · %{x}</b><br>'+(sm.includes('success')?'SR':'Score')+': %{y:.2f}%<extra></extra>'
+  }));
+  const annots = [{xref:'paper',yref:'paper',x:0,y:-0.30,xanchor:'left',text:'y-axis '+yMin+'–'+yMax+'%',showarrow:false,font:{size:10,color:'#9CA3AF',style:'italic'}}];
+  models.forEach((m, mi) => {
+    labels.forEach((l, li) => {
+      const v = meanMat[mi][li]; if (v == null) return;
+      const xCenter = li + (mi - (ngrp-1)/2) * slot;
+      annots.push({
+        x: xCenter, y: v + (stdMat[mi][li]||0) + pad,
+        xref:'x', yref:'y', text: v.toFixed(1),
+        showarrow:false,
+        font:{family:'Inter',size:10,color:'#111827',weight:600}
+      });
+    });
+  });
+  const layout = {
+    height:h||360, margin:{l:60,r:14,t:34,b:60}, barmode:'group',
+    bargap:0.18, bargroupgap:0.05,
+    paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    title:{text:title,font:{family:'Fraunces',size:15,color:'#111827',weight:600},x:0.02,xanchor:'left',y:0.98,yanchor:'top'},
+    xaxis:{tickfont:{size:12,color:'#111827'},fixedrange:true},
+    yaxis:{range:[yMin,yMax],gridcolor:'#F1F2F4',ticksuffix:'%',fixedrange:true,tickfont:{size:11,color:'#6B7280'}},
+    legend:{orientation:'h',y:-0.18,x:0.5,xanchor:'center',font:{size:11}},
+    annotations: annots
+  };
+  Plotly.newPlot(divId, traces, layout, {displayModeBar:false,responsive:true});
+}
+genBars('gen_sr',    'test_mini_success_rate', 'Test · Success Rate by Generalization Dim');
+genBars('gen_score', 'test_mini_score',        'Test · Score by Generalization Dim');
+
+// ---------- Section 6: heatmap ----------
+(function(){
+  const models = ['Pi0-200k','Pi0.5-200k','XVLA-200k','InternVLA-A1-200k'];
+  const splits = ['val_train','val_unseen','test_mini'];
+  const splitLabels = {'val_train':'VT','val_unseen':'VU','test_mini':'TM'};
+  // Sort tasks by total Test SR across all models (descending)
+  const tasks = Object.keys(P.agg_task['Pi0-200k'].test_mini);
+  tasks.sort((a,b) => {
+    const sa = models.reduce((s,m)=>s+P.agg_task[m].test_mini[a].sr_mean, 0);
+    const sb = models.reduce((s,m)=>s+P.agg_task[m].test_mini[b].sr_mean, 0);
+    return sb - sa;
+  });
+  // 4 models × 3 splits = 12 columns
+  const cols = [];
+  models.forEach(m => splits.forEach(sp => cols.push(SHORT[ORDER.indexOf(m)]+'/'+splitLabels[sp])));
+  // matrix
+  const z = tasks.map(task => cols.map((c,j) => {
+    const m = models[Math.floor(j/3)];
+    const sp = splits[j%3];
+    return P.agg_task[m]?.[sp]?.[task]?.sr_mean ?? null;
+  }));
+  const trace = {
+    type:'heatmap', z:z, x:cols, y:tasks,
+    colorscale:[[0,'#FAFAFA'],[0.2,'#E0E7FF'],[0.4,'#A5B4FC'],[0.6,'#6366F1'],[0.8,'#4338CA'],[1,'#312E81']],
+    zmin:0, zmax:80,
+    colorbar:{title:'SR %',titleside:'right',thickness:14,len:0.8,tickfont:{size:11}},
+    hovertemplate:'<b>%{y}</b><br>%{x}<br>SR: %{z:.1f}%<extra></extra>'
+  };
+  const layout = {
+    height: Math.max(640, 22*tasks.length+90),
+    margin:{l:200,r:80,t:18,b:80}, paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    xaxis:{tickfont:{family:'JetBrains Mono',size:11,color:'#111827'},fixedrange:true,side:'bottom',
+           tickangle:-30},
+    yaxis:{tickfont:{family:'JetBrains Mono',size:11,color:'#374151'},fixedrange:true,automargin:true,
+           autorange:'reversed'}
+  };
+  Plotly.newPlot('heatmap', [trace], layout, {displayModeBar:false,responsive:true});
+})();
+</script>
+</body>
+</html>
